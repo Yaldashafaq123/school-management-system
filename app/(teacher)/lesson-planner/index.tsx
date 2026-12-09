@@ -1,283 +1,1040 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+// app/(teacher)/lesson-planner/create.tsx
+import { Header } from "@/components/Header";
+import { Colors } from "@/constants/Colors";
+import { teacherCoursesApi } from "@/src/config/teacherCoursesApi";
+import { Ionicons } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-// Define TypeScript interfaces
-type LessonStatus = 'scheduled' | 'completed';
-type FilterType = 'all' | 'scheduled' | 'completed';
+type Tab = "lesson" | "homework" | "exam";
 
-interface Lesson {
-  id: string;
+interface Course {
+  id: number;
   title: string;
-  date: string;
-  time: string;
-  class: string;
-  status: LessonStatus;
-  objectives: string[];
-  materials: string[];
 }
 
-const lessonsData: Lesson[] = [
-  { 
-    id: '1', 
-    title: 'مقدمه‌ای بر جبر', 
-    date: '۱۴۰۲/۱۰/۳۰', 
-    time: '۱۰:۳۰ - ۱۱:۳۰',
-    class: 'ریاضی ۱۰۱',
-    status: 'scheduled',
-    objectives: ['درک مفاهیم پایه جبر', 'حل معادلات خطی'],
-    materials: ['کتاب درسی فصل ۱', 'ورک‌شیت ۱A']
-  },
-  { 
-    id: '2', 
-    title: 'معادلات درجه دوم', 
-    date: '۱۴۰۲/۱۰/۲۹', 
-    time: '۱۰:۳۰ - ۱۱:۳۰',
-    class: 'ریاضی ۱۰۱',
-    status: 'completed',
-    objectives: ['حل معادلات درجه دوم', 'رسم سهمی'],
-    materials: ['کتاب درسی فصل ۲', 'کاغذ گراف']
-  },
-  { 
-    id: '3', 
-    title: 'مبانی مثلثات', 
-    date: '۱۴۰۲/۱۱/۰۴', 
-    time: '۱۰:۳۰ - ۱۱:۳۰',
-    class: 'ریاضی ۱۰۱',
-    status: 'scheduled',
-    objectives: ['آشنایی با توابع مثلثاتی', 'حل مثلث‌های قائم‌الزاویه'],
-    materials: ['کتاب درسی فصل ۳', 'ماشین حساب']
-  },
-];
+interface Question {
+  id?: number;
+  text: string;
+  type: "MCQ" | "SHORT";
+  options: string[];
+  answer: string;
+  marks: number;
+}
 
-export default function LessonPlannerPage() {
+export default function CreateOrEditLessonScreen() {
   const router = useRouter();
-  const [lessons] = useState<Lesson[]>(lessonsData);
-  const [showModal, setShowModal] = useState(false);
-  const [selectedLesson, setSelectedLesson] = useState<Lesson | null>(null);
-  const [filter, setFilter] = useState<FilterType>('all'); // 'all', 'scheduled', 'completed'
+  const params = useLocalSearchParams();
 
-  const filteredLessons = lessons.filter(lesson => {
-    if (filter === 'all') return true;
-    return lesson.status === filter;
+  // ── Mode detection ──
+  const lessonId = params.lessonId ? Number(params.lessonId) : null;
+  const isEditMode = !!lessonId;
+
+  // ── State ──
+  const [tab, setTab] = useState<Tab>("lesson");
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [loadingCourses, setLoadingCourses] = useState(true);
+  const [loadingData, setLoadingData] = useState(isEditMode);
+  const [saving, setSaving] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+
+  // ── Lesson form ──
+  const [lessonForm, setLessonForm] = useState({
+    courseId: params.courseId ? Number(params.courseId) : null,
+    title: "",
+    description: "",
+    videoUrl: "",
+    duration: "",
+    order: 1,
+    isFree: false,
   });
 
-  const viewLessonDetails = (lesson: Lesson) => {
-    setSelectedLesson(lesson);
-    setShowModal(true);
+  // ── Homework form ──
+  const [enableHomework, setEnableHomework] = useState(false);
+  const [existingHomeworkId, setExistingHomeworkId] = useState<number | null>(
+    null,
+  );
+  const [hwForm, setHwForm] = useState({
+    title: "",
+    description: "",
+    dueDate: "",
+    maxPoints: "20",
+    isPublished: true,
+  });
+
+  // ── Exam form ──
+  const [enableExam, setEnableExam] = useState(false);
+  const [existingExamId, setExistingExamId] = useState<number | null>(null);
+  const [examForm, setExamForm] = useState({
+    title: "",
+    description: "",
+    duration: "30",
+    totalMarks: "100",
+    isPublished: false,
+  });
+  const [questions, setQuestions] = useState<Question[]>([]);
+
+  const [showCourseModal, setShowCourseModal] = useState(false);
+
+  // ═══════════════════════════════════════════════════════════
+  // Load courses
+  // ═══════════════════════════════════════════════════════════
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await teacherCoursesApi.getCourses();
+        setCourses(res.data || []);
+      } catch (e) {
+        Alert.alert("خطا", "دریافت دوره‌ها ناموفق بود");
+      } finally {
+        setLoadingCourses(false);
+      }
+    })();
+  }, []);
+
+  // ═══════════════════════════════════════════════════════════
+  // Load lesson data in edit mode
+  // ═══════════════════════════════════════════════════════════
+  useEffect(() => {
+    if (!lessonId) return;
+    (async () => {
+      try {
+        setLoadingData(true);
+        const res = await teacherCoursesApi.getLessonDetails(lessonId);
+        if (!res.success || !res.data) {
+          Alert.alert("خطا", "درس یافت نشد");
+          router.back();
+          return;
+        }
+        const lesson = res.data;
+
+        // 1. Lesson fields
+        setLessonForm({
+          courseId: lesson.courseId ?? null,
+          title: lesson.title || "",
+          description: lesson.description || "",
+          videoUrl: lesson.videoUrl || "",
+          duration: lesson.duration?.toString() || "",
+          order: lesson.order ?? 1,
+          isFree: !!lesson.isFree,
+        });
+
+        // 2. Homework (first assignment linked to lesson)
+        const hw = Array.isArray(lesson.Assignment)
+          ? lesson.Assignment[0]
+          : null;
+        if (hw) {
+          setEnableHomework(true);
+          setExistingHomeworkId(hw.id);
+          setHwForm({
+            title: hw.title || "",
+            description: hw.description || "",
+            dueDate: hw.dueDate
+              ? new Date(hw.dueDate).toISOString().slice(0, 10)
+              : "",
+            maxPoints: hw.maxGrade?.toString() || "20",
+            isPublished: hw.status === "PUBLISHED",
+          });
+        }
+
+        // 3. Exam (first exam linked to lesson)
+        const ex = Array.isArray(lesson.LessonExam)
+          ? lesson.LessonExam[0]
+          : null;
+        if (ex) {
+          setEnableExam(true);
+          setExistingExamId(ex.id);
+          setExamForm({
+            title: ex.title || "",
+            description: ex.description || "",
+            duration: ex.duration?.toString() || "30",
+            totalMarks: ex.totalMarks?.toString() || "100",
+            isPublished: !!ex.isPublished,
+          });
+          setQuestions(
+            (ex.LessonExamQuestion || []).map((q: any) => ({
+              id: q.id,
+              text: q.text || "",
+              type: (q.type === "SHORT" ? "SHORT" : "MCQ") as "MCQ" | "SHORT",
+              options: Array.isArray(q.options) ? q.options : ["", "", "", ""],
+              answer: q.answer || "",
+              marks: q.marks || 1,
+            })),
+          );
+        }
+      } catch (e: any) {
+        Alert.alert("خطا", e.message || "بارگذاری اطلاعات درس ناموفق");
+      } finally {
+        setLoadingData(false);
+      }
+    })();
+  }, [lessonId]);
+
+  // ═══════════════════════════════════════════════════════════
+  // Video upload
+  // ═══════════════════════════════════════════════════════════
+  const pickVideo = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["video/*"],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const asset = result.assets[0];
+      if (!asset.uri) return;
+      setUploadingVideo(true);
+      const up = await teacherCoursesApi.uploadMedia(
+        asset.uri,
+        asset.name || "video.mp4",
+        asset.mimeType || "video/mp4",
+      );
+      if (up.success && up.url) {
+        setLessonForm((p) => ({ ...p, videoUrl: up.url }));
+      } else {
+        Alert.alert("خطا", "آپلود ویدیو ناموفق");
+      }
+    } catch (e: any) {
+      Alert.alert("خطا", e.message);
+    } finally {
+      setUploadingVideo(false);
+    }
   };
 
-  const createNewLesson = () => {
-    router.push('/(teacher)/lesson-planner/create' as any);
+  // ═══════════════════════════════════════════════════════════
+  // Question helpers
+  // ═══════════════════════════════════════════════════════════
+  const addQuestion = (type: "MCQ" | "SHORT") => {
+    setQuestions((prev) => [
+      ...prev,
+      {
+        text: "",
+        type,
+        options: type === "MCQ" ? ["", "", "", ""] : [],
+        answer: "",
+        marks: 1,
+      },
+    ]);
   };
+
+  const updateQuestion = (idx: number, patch: Partial<Question>) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => (i === idx ? { ...q, ...patch } : q)),
+    );
+  };
+
+  const updateOption = (qIdx: number, oIdx: number, value: string) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIdx) return q;
+        const opts = [...q.options];
+        opts[oIdx] = value;
+        return { ...q, options: opts };
+      }),
+    );
+  };
+
+  const removeQuestion = (idx: number) => {
+    setQuestions((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // SAVE (create OR edit)
+  // ═══════════════════════════════════════════════════════════
+  const handleSave = async () => {
+    if (!lessonForm.courseId) {
+      Alert.alert("خطا", "اول یک دوره انتخاب کنید");
+      return;
+    }
+    if (!lessonForm.title.trim()) {
+      Alert.alert("خطا", "عنوان درس الزامی است");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      // ── STEP 1: Save the lesson (create or update) ──
+      let savedLessonId = lessonId;
+
+      if (isEditMode && lessonId) {
+        // Update existing
+        const upd = await teacherCoursesApi.updateLesson(lessonId, {
+          title: lessonForm.title,
+          description: lessonForm.description,
+          videoUrl: lessonForm.videoUrl,
+          duration: parseInt(lessonForm.duration) || 0,
+          order: lessonForm.order,
+          isFree: lessonForm.isFree,
+        } as any);
+        if (!upd.success) {
+          Alert.alert("خطا", "به‌روزرسانی درس ناموفق بود");
+          return;
+        }
+      } else {
+        // Create new
+        const lessonRes = await teacherCoursesApi.createLesson(
+          lessonForm.courseId,
+          {
+            title: lessonForm.title,
+            description: lessonForm.description,
+            videoUrl: lessonForm.videoUrl,
+            duration: parseInt(lessonForm.duration) || 0,
+            order: lessonForm.order,
+            isFree: lessonForm.isFree,
+          } as any,
+        );
+        if (!lessonRes.success || !lessonRes.data?.id) {
+          Alert.alert("خطا", "ایجاد درس ناموفق بود");
+          return;
+        }
+        savedLessonId = lessonRes.data.id;
+      }
+
+      // ── STEP 2: Homework (create if enabling for first time; update otherwise) ──
+      if (enableHomework && hwForm.title.trim() && hwForm.dueDate.trim()) {
+        try {
+          if (existingHomeworkId) {
+            // Update existing homework
+            await teacherCoursesApi.updateAssignment(existingHomeworkId, {
+              title: hwForm.title,
+              description: hwForm.description,
+              dueDate: hwForm.dueDate,
+              max_points: parseInt(hwForm.maxPoints) || 20,
+              is_published: hwForm.isPublished,
+            });
+          } else {
+            // Create new homework
+            const hwRes = await teacherCoursesApi.createLessonHomework(
+              savedLessonId!,
+              {
+                title: hwForm.title,
+                description: hwForm.description,
+                dueDate: hwForm.dueDate,
+                max_points: parseInt(hwForm.maxPoints) || 20,
+                is_published: hwForm.isPublished,
+              },
+            );
+            if (hwRes.success && hwRes.data?.id) {
+              setExistingHomeworkId(hwRes.data.id);
+            }
+          }
+        } catch (e: any) {
+          console.error("Homework save failed:", e);
+          Alert.alert(
+            "هشدار",
+            "ذخیره کارخانگی ناموفق بود: " + (e.message || ""),
+          );
+        }
+      }
+
+      // ── STEP 3: Exam (create if enabling for first time; update otherwise) ──
+      if (enableExam && examForm.title.trim()) {
+        try {
+          if (existingExamId) {
+            // Update existing exam
+            await teacherCoursesApi.updateLessonExam(existingExamId, {
+              title: examForm.title,
+              description: examForm.description,
+              duration: parseInt(examForm.duration) || 0,
+              totalMarks: parseInt(examForm.totalMarks) || 100,
+              isPublished: examForm.isPublished,
+              questions: questions
+                .filter((q) => q.text.trim())
+                .map((q) => ({
+                  text: q.text,
+                  type: q.type,
+                  options: q.options,
+                  answer: q.answer,
+                  marks: q.marks,
+                })),
+            });
+          } else {
+            // Create new exam
+            const exRes = await teacherCoursesApi.createLessonExam(
+              savedLessonId!,
+              {
+                title: examForm.title,
+                description: examForm.description,
+                duration: parseInt(examForm.duration) || 0,
+                totalMarks: parseInt(examForm.totalMarks) || 100,
+                isPublished: examForm.isPublished,
+                questions: questions.filter((q) => q.text.trim()),
+              },
+            );
+            if (exRes.success && exRes.data?.id) {
+              setExistingExamId(exRes.data.id);
+            }
+          }
+        } catch (e: any) {
+          console.error("Exam save failed:", e);
+          Alert.alert("هشدار", "ذخیره آزمون ناموفق بود: " + (e.message || ""));
+        }
+      }
+
+      Alert.alert(
+        "موفقیت",
+        isEditMode ? "تغییرات با موفقیت ذخیره شد" : "درس با موفقیت ایجاد شد",
+        [{ text: "باشه", onPress: () => router.back() }],
+      );
+    } catch (e: any) {
+      Alert.alert("خطا", e.message || "ذخیره ناموفق");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const selectedCourse = courses.find((c) => c.id === lessonForm.courseId);
+
+  // ── Loading states ──
+  if (loadingCourses) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <Header
+          title={isEditMode ? "ویرایش درس" : "درس جدید"}
+          showBack
+          onBackPress={() => router.back()}
+        />
+        <View style={styles.loadingBox}>
+          <ActivityIndicator size="large" color={Colors.primary} />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (loadingData) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <Header title="ویرایش درس" showBack onBackPress={() => router.back()} />
+        <View style={styles.loadingBox}>
+          <ActivityIndicator size="large" color={Colors.primary} />
+          <Text style={styles.loadingText}>در حال بارگذاری...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>برنامه‌ریزی درس</Text>
-        <TouchableOpacity style={styles.addButton} onPress={createNewLesson}>
-          <Ionicons name="add" size={24} color="#fff" />
-        </TouchableOpacity>
+    <SafeAreaView style={styles.container} edges={["top"]}>
+      <Header
+        title={isEditMode ? "ویرایش درس" : "درس جدید"}
+        showBack
+        onBackPress={() => router.back()}
+      />
+
+      {/* Tabs */}
+      <View style={styles.tabs}>
+        <TabBtn
+          icon="play-circle"
+          label="درس"
+          active={tab === "lesson"}
+          onPress={() => setTab("lesson")}
+        />
+        <TabBtn
+          icon="document-text"
+          label="کارخانگی"
+          active={tab === "homework"}
+          onPress={() => setTab("homework")}
+          badge={enableHomework ? "✓" : undefined}
+        />
+        <TabBtn
+          icon="clipboard"
+          label="آزمون"
+          active={tab === "exam"}
+          onPress={() => setTab("exam")}
+          badge={enableExam ? "✓" : undefined}
+        />
       </View>
 
-      {/* Filter Tabs */}
-      <View style={styles.filterContainer}>
-        <TouchableOpacity
-          style={[styles.filterButton, filter === 'all' && styles.filterButtonActive]}
-          onPress={() => setFilter('all')}
-        >
-          <Text style={[styles.filterText, filter === 'all' && styles.filterTextActive]}>
-            همه دروس
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.filterButton, filter === 'scheduled' && styles.filterButtonActive]}
-          onPress={() => setFilter('scheduled')}
-        >
-          <Text style={[styles.filterText, filter === 'scheduled' && styles.filterTextActive]}>
-            برنامه‌ریزی شده
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.filterButton, filter === 'completed' && styles.filterButtonActive]}
-          onPress={() => setFilter('completed')}
-        >
-          <Text style={[styles.filterText, filter === 'completed' && styles.filterTextActive]}>
-            تکمیل شده
-          </Text>
-        </TouchableOpacity>
-      </View>
+      <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+        {/* ═══ TAB: LESSON ═══ */}
+        {tab === "lesson" && (
+          <>
+            <Text style={styles.sectionTitle}>اطلاعات درس</Text>
 
-      {/* Calendar Overview */}
-      <View style={styles.calendarOverview}>
-        <View style={styles.calendarHeader}>
-          <Text style={styles.calendarTitle}>این هفته</Text>
-          <TouchableOpacity>
-            <Text style={styles.viewCalendarText}>مشاهده تقویم</Text>
-          </TouchableOpacity>
-        </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={styles.calendarDays}>
-            {['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه'].map((day, index) => (
-              <View key={day} style={styles.calendarDay}>
-                <Text style={styles.dayName}>{day}</Text>
-                <Text style={styles.dayNumber}> {30 + index}</Text>
-                {index < 3 && (
-                  <View style={styles.dayDot}>
-                    <Text style={styles.dayDotText}>۲</Text>
-                  </View>
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>دوره *</Text>
+              <TouchableOpacity
+                style={[styles.selector, isEditMode && { opacity: 0.6 }]}
+                onPress={() => !isEditMode && setShowCourseModal(true)}
+                disabled={isEditMode}
+              >
+                <Text
+                  style={[
+                    styles.selectorText,
+                    !selectedCourse && { color: Colors.textSecondary },
+                  ]}
+                >
+                  {selectedCourse ? selectedCourse.title : "انتخاب دوره"}
+                </Text>
+                {!isEditMode && (
+                  <Ionicons
+                    name="chevron-down"
+                    size={20}
+                    color={Colors.textSecondary}
+                  />
                 )}
-              </View>
-            ))}
-          </View>
-        </ScrollView>
-      </View>
-
-      {/* Lessons List */}
-      <ScrollView style={styles.lessonsList} showsVerticalScrollIndicator={false}>
-        {filteredLessons.map((lesson) => (
-          <TouchableOpacity
-            key={lesson.id}
-            style={styles.lessonCard}
-            onPress={() => viewLessonDetails(lesson)}
-          >
-            <View style={styles.lessonHeader}>
-              <View style={styles.lessonTitleContainer}>
-                <View style={[
-                  styles.statusIndicator,
-                  { backgroundColor: lesson.status === 'completed' ? '#4CAF50' : '#2196F3' }
-                ]} />
-                <Text style={styles.lessonTitle}>{lesson.title}</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color="#666" />
-            </View>
-
-            <View style={styles.lessonMeta}>
-              <View style={styles.metaItem}>
-                <Ionicons name="calendar-outline" size={16} color="#666" />
-                <Text style={styles.metaText}>{lesson.date}</Text>
-              </View>
-              <View style={styles.metaItem}>
-                <Ionicons name="time-outline" size={16} color="#666" />
-                <Text style={styles.metaText}>{lesson.time}</Text>
-              </View>
-              <View style={styles.metaItem}>
-                <Ionicons name="school-outline" size={16} color="#666" />
-                <Text style={styles.metaText}>{lesson.class}</Text>
-              </View>
-            </View>
-
-            <View style={styles.objectivesContainer}>
-              <Text style={styles.objectivesTitle}>اهداف یادگیری:</Text>
-              {lesson.objectives.slice(0, 2).map((objective: string, index: number) => (
-                <View key={index} style={styles.objectiveItem}>
-                  <Ionicons name="checkmark-circle-outline" size={16} color="#4CAF50" />
-                  <Text style={styles.objectiveText}>{objective}</Text>
-                </View>
-              ))}
-              {lesson.objectives.length > 2 && (
-                <Text style={styles.moreText}>+{lesson.objectives.length - 2} بیشتر</Text>
+              </TouchableOpacity>
+              {isEditMode && (
+                <Text style={styles.hint}>
+                  دوره قابل تغییر نیست — برای تغییر، درس را حذف و در دوره‌ی دیگر
+                  بسازید
+                </Text>
               )}
             </View>
-          </TouchableOpacity>
-        ))}
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>عنوان درس *</Text>
+              <TextInput
+                style={styles.input}
+                value={lessonForm.title}
+                onChangeText={(t) => setLessonForm((p) => ({ ...p, title: t }))}
+                placeholder="مثال: مقدمه بر جبر"
+                textAlign="right"
+              />
+            </View>
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>توضیحات</Text>
+              <TextInput
+                style={[styles.input, styles.textArea]}
+                value={lessonForm.description}
+                onChangeText={(t) =>
+                  setLessonForm((p) => ({ ...p, description: t }))
+                }
+                multiline
+                numberOfLines={4}
+                textAlignVertical="top"
+                textAlign="right"
+                placeholder="توضیحات کامل درس..."
+              />
+            </View>
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>ویدیو</Text>
+              {lessonForm.videoUrl ? (
+                <View style={styles.videoPreview}>
+                  <Ionicons name="videocam" size={20} color={Colors.success} />
+                  <Text style={styles.videoText} numberOfLines={1}>
+                    {lessonForm.videoUrl.split("/").pop()}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() =>
+                      setLessonForm((p) => ({ ...p, videoUrl: "" }))
+                    }
+                  >
+                    <Ionicons
+                      name="close-circle"
+                      size={22}
+                      color={Colors.danger}
+                    />
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <TouchableOpacity
+                  style={styles.uploadBtn}
+                  onPress={pickVideo}
+                  disabled={uploadingVideo}
+                >
+                  {uploadingVideo ? (
+                    <>
+                      <ActivityIndicator size="small" color={Colors.primary} />
+                      <Text style={styles.uploadText}>در حال آپلود...</Text>
+                    </>
+                  ) : (
+                    <>
+                      <Ionicons
+                        name="cloud-upload"
+                        size={20}
+                        color={Colors.primary}
+                      />
+                      <Text style={styles.uploadText}>آپلود ویدیو</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              )}
+              <Text style={styles.hint}>یا لینک را وارد کنید</Text>
+              <TextInput
+                style={styles.input}
+                value={lessonForm.videoUrl}
+                onChangeText={(t) =>
+                  setLessonForm((p) => ({ ...p, videoUrl: t }))
+                }
+                placeholder="https://..."
+                textAlign="right"
+              />
+            </View>
+
+            <View style={styles.row}>
+              <View style={[styles.formGroup, { flex: 1 }]}>
+                <Text style={styles.label}>مدت (دقیقه)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={lessonForm.duration}
+                  onChangeText={(t) =>
+                    setLessonForm((p) => ({ ...p, duration: t }))
+                  }
+                  keyboardType="numeric"
+                  textAlign="right"
+                />
+              </View>
+              <View style={{ width: 12 }} />
+              <View style={[styles.formGroup, { flex: 1 }]}>
+                <Text style={styles.label}>ترتیب</Text>
+                <TextInput
+                  style={styles.input}
+                  value={lessonForm.order.toString()}
+                  onChangeText={(t) =>
+                    setLessonForm((p) => ({ ...p, order: parseInt(t) || 1 }))
+                  }
+                  keyboardType="numeric"
+                  textAlign="right"
+                />
+              </View>
+            </View>
+
+            <View style={styles.toggleRow}>
+              <Text style={styles.label}>درس رایگان</Text>
+              <Switch
+                value={lessonForm.isFree}
+                onValueChange={(v) =>
+                  setLessonForm((p) => ({ ...p, isFree: v }))
+                }
+                trackColor={{ false: "#767577", true: Colors.success }}
+              />
+            </View>
+          </>
+        )}
+
+        {/* ═══ TAB: HOMEWORK ═══ */}
+        {tab === "homework" && (
+          <>
+            <View style={styles.toggleRow}>
+              <Text style={styles.sectionTitle}>کارخانگی برای این درس</Text>
+              <Switch
+                value={enableHomework}
+                onValueChange={setEnableHomework}
+                trackColor={{ false: "#767577", true: Colors.primary }}
+              />
+            </View>
+
+            {existingHomeworkId && enableHomework && (
+              <View style={styles.editBadge}>
+                <Ionicons
+                  name="create-outline"
+                  size={16}
+                  color={Colors.primary}
+                />
+                <Text style={styles.editBadgeText}>
+                  در حال ویرایش کارخانگی موجود
+                </Text>
+              </View>
+            )}
+
+            {!enableHomework ? (
+              <View style={styles.emptyState}>
+                <Ionicons
+                  name="document-text-outline"
+                  size={60}
+                  color={Colors.textSecondary}
+                />
+                <Text style={styles.emptyText}>
+                  برای افزودن کارخانگی به این درس، سوئیچ بالا را روشن کنید
+                </Text>
+              </View>
+            ) : (
+              <>
+                <View style={styles.formGroup}>
+                  <Text style={styles.label}>عنوان کارخانگی *</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={hwForm.title}
+                    onChangeText={(t) => setHwForm((p) => ({ ...p, title: t }))}
+                    placeholder="مثال: تمرین فصل ۱"
+                    textAlign="right"
+                  />
+                </View>
+                <View style={styles.formGroup}>
+                  <Text style={styles.label}>توضیحات</Text>
+                  <TextInput
+                    style={[styles.input, styles.textArea]}
+                    value={hwForm.description}
+                    onChangeText={(t) =>
+                      setHwForm((p) => ({ ...p, description: t }))
+                    }
+                    multiline
+                    numberOfLines={3}
+                    textAlignVertical="top"
+                    textAlign="right"
+                  />
+                </View>
+                <View style={styles.row}>
+                  <View style={[styles.formGroup, { flex: 1 }]}>
+                    <Text style={styles.label}>تاریخ تحویل *</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={hwForm.dueDate}
+                      onChangeText={(t) =>
+                        setHwForm((p) => ({ ...p, dueDate: t }))
+                      }
+                      placeholder="YYYY-MM-DD"
+                      textAlign="right"
+                    />
+                    <Text style={styles.hint}>مثال: 2026-03-15</Text>
+                  </View>
+                  <View style={{ width: 12 }} />
+                  <View style={[styles.formGroup, { flex: 1 }]}>
+                    <Text style={styles.label}>نمره کل</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={hwForm.maxPoints}
+                      onChangeText={(t) =>
+                        setHwForm((p) => ({ ...p, maxPoints: t }))
+                      }
+                      keyboardType="numeric"
+                      textAlign="right"
+                    />
+                  </View>
+                </View>
+                <View style={styles.toggleRow}>
+                  <Text style={styles.label}>انتشار برای دانش‌آموزان</Text>
+                  <Switch
+                    value={hwForm.isPublished}
+                    onValueChange={(v) =>
+                      setHwForm((p) => ({ ...p, isPublished: v }))
+                    }
+                    trackColor={{ false: "#767577", true: Colors.success }}
+                  />
+                </View>
+              </>
+            )}
+          </>
+        )}
+
+        {/* ═══ TAB: EXAM ═══ */}
+        {tab === "exam" && (
+          <>
+            <View style={styles.toggleRow}>
+              <Text style={styles.sectionTitle}>آزمون برای این درس</Text>
+              <Switch
+                value={enableExam}
+                onValueChange={setEnableExam}
+                trackColor={{ false: "#767577", true: Colors.primary }}
+              />
+            </View>
+
+            {existingExamId && enableExam && (
+              <View style={styles.editBadge}>
+                <Ionicons
+                  name="create-outline"
+                  size={16}
+                  color={Colors.primary}
+                />
+                <Text style={styles.editBadgeText}>
+                  در حال ویرایش آزمون موجود ({questions.length} سوال)
+                </Text>
+              </View>
+            )}
+
+            {!enableExam ? (
+              <View style={styles.emptyState}>
+                <Ionicons
+                  name="clipboard-outline"
+                  size={60}
+                  color={Colors.textSecondary}
+                />
+                <Text style={styles.emptyText}>
+                  برای افزودن آزمون، سوئیچ بالا را روشن کنید
+                </Text>
+              </View>
+            ) : (
+              <>
+                <View style={styles.formGroup}>
+                  <Text style={styles.label}>عنوان آزمون *</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={examForm.title}
+                    onChangeText={(t) =>
+                      setExamForm((p) => ({ ...p, title: t }))
+                    }
+                    placeholder="مثال: آزمون فصل ۱"
+                    textAlign="right"
+                  />
+                </View>
+                <View style={styles.formGroup}>
+                  <Text style={styles.label}>توضیحات</Text>
+                  <TextInput
+                    style={[styles.input, styles.textArea]}
+                    value={examForm.description}
+                    onChangeText={(t) =>
+                      setExamForm((p) => ({ ...p, description: t }))
+                    }
+                    multiline
+                    numberOfLines={2}
+                    textAlignVertical="top"
+                    textAlign="right"
+                  />
+                </View>
+                <View style={styles.row}>
+                  <View style={[styles.formGroup, { flex: 1 }]}>
+                    <Text style={styles.label}>مدت (دقیقه)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={examForm.duration}
+                      onChangeText={(t) =>
+                        setExamForm((p) => ({ ...p, duration: t }))
+                      }
+                      keyboardType="numeric"
+                      textAlign="right"
+                    />
+                  </View>
+                  <View style={{ width: 12 }} />
+                  <View style={[styles.formGroup, { flex: 1 }]}>
+                    <Text style={styles.label}>کل نمره</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={examForm.totalMarks}
+                      onChangeText={(t) =>
+                        setExamForm((p) => ({ ...p, totalMarks: t }))
+                      }
+                      keyboardType="numeric"
+                      textAlign="right"
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.questionHeader}>
+                  <Text style={styles.sectionTitle}>
+                    سوالات ({questions.length})
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <TouchableOpacity
+                      style={styles.addQBntn}
+                      onPress={() => addQuestion("MCQ")}
+                    >
+                      <Ionicons name="add" size={16} color="#fff" />
+                      <Text style={styles.addQText}>MCQ</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.addQBntn,
+                        { backgroundColor: Colors.warning },
+                      ]}
+                      onPress={() => addQuestion("SHORT")}
+                    >
+                      <Ionicons name="add" size={16} color="#fff" />
+                      <Text style={styles.addQText}>تشریحی</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {questions.length === 0 ? (
+                  <View style={styles.emptyState}>
+                    <Ionicons
+                      name="help-circle-outline"
+                      size={50}
+                      color={Colors.textSecondary}
+                    />
+                    <Text style={styles.emptyText}>هنوز سوالی اضافه نشده</Text>
+                  </View>
+                ) : (
+                  questions.map((q, qIdx) => (
+                    <View key={qIdx} style={styles.questionCard}>
+                      <View style={styles.qHeader}>
+                        <Text style={styles.qBadge}>
+                          سوال {qIdx + 1} —{" "}
+                          {q.type === "MCQ" ? "چندگزینه‌ای" : "تشریحی"}
+                        </Text>
+                        <TouchableOpacity onPress={() => removeQuestion(qIdx)}>
+                          <Ionicons
+                            name="trash"
+                            size={18}
+                            color={Colors.danger}
+                          />
+                        </TouchableOpacity>
+                      </View>
+
+                      <TextInput
+                        style={styles.input}
+                        value={q.text}
+                        onChangeText={(t) => updateQuestion(qIdx, { text: t })}
+                        placeholder="متن سوال"
+                        textAlign="right"
+                      />
+
+                      {q.type === "MCQ" && (
+                        <>
+                          <Text style={[styles.label, { marginTop: 8 }]}>
+                            گزینه‌ها
+                          </Text>
+                          {q.options.map((opt, oIdx) => (
+                            <View key={oIdx} style={styles.optionRow}>
+                              <TouchableOpacity
+                                onPress={() =>
+                                  updateQuestion(qIdx, { answer: opt })
+                                }
+                                style={[
+                                  styles.correctDot,
+                                  q.answer === opt &&
+                                    opt !== "" &&
+                                    styles.correctDotActive,
+                                ]}
+                              >
+                                {q.answer === opt && opt !== "" && (
+                                  <Ionicons
+                                    name="checkmark"
+                                    size={12}
+                                    color="#fff"
+                                  />
+                                )}
+                              </TouchableOpacity>
+                              <TextInput
+                                style={[styles.input, { flex: 1 }]}
+                                value={opt}
+                                onChangeText={(t) =>
+                                  updateOption(qIdx, oIdx, t)
+                                }
+                                placeholder={`گزینه ${oIdx + 1}`}
+                                textAlign="right"
+                              />
+                            </View>
+                          ))}
+                          <Text style={styles.hint}>
+                            دایره‌ی کنار گزینه، پاسخ صحیح را مشخص می‌کند
+                          </Text>
+                        </>
+                      )}
+
+                      {q.type === "SHORT" && (
+                        <TextInput
+                          style={[styles.input, { marginTop: 8 }]}
+                          value={q.answer}
+                          onChangeText={(t) =>
+                            updateQuestion(qIdx, { answer: t })
+                          }
+                          placeholder="پاسخ صحیح (اختیاری)"
+                          textAlign="right"
+                        />
+                      )}
+
+                      <View style={styles.row}>
+                        <Text style={styles.label}>نمره این سوال</Text>
+                        <TextInput
+                          style={[styles.input, { width: 80 }]}
+                          value={q.marks.toString()}
+                          onChangeText={(t) =>
+                            updateQuestion(qIdx, { marks: parseInt(t) || 1 })
+                          }
+                          keyboardType="numeric"
+                          textAlign="center"
+                        />
+                      </View>
+                    </View>
+                  ))
+                )}
+
+                <View style={styles.toggleRow}>
+                  <Text style={styles.label}>انتشار آزمون</Text>
+                  <Switch
+                    value={examForm.isPublished}
+                    onValueChange={(v) =>
+                      setExamForm((p) => ({ ...p, isPublished: v }))
+                    }
+                    trackColor={{ false: "#767577", true: Colors.success }}
+                  />
+                </View>
+              </>
+            )}
+          </>
+        )}
+
+        <View style={{ height: 40 }} />
       </ScrollView>
 
-      {/* Lesson Details Modal */}
+      {/* Footer */}
+      <View style={styles.footer}>
+        <TouchableOpacity
+          style={[styles.btn, styles.cancelBtn]}
+          onPress={() => router.back()}
+        >
+          <Text style={styles.cancelText}>لغو</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.btn, styles.saveBtn, saving && { opacity: 0.5 }]}
+          onPress={handleSave}
+          disabled={saving}
+        >
+          {saving ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Ionicons
+              name={isEditMode ? "save" : "checkmark"}
+              size={20}
+              color="#fff"
+            />
+          )}
+          <Text style={styles.saveText}>
+            {saving
+              ? "در حال ذخیره..."
+              : isEditMode
+                ? "ذخیره تغییرات"
+                : "ذخیره"}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Course picker (create mode only) */}
       <Modal
-        visible={showModal}
+        visible={showCourseModal}
+        transparent
         animationType="slide"
-        transparent={true}
-        onRequestClose={() => setShowModal(false)}
+        onRequestClose={() => setShowCourseModal(false)}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            {selectedLesson && (
-              <>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>{selectedLesson.title}</Text>
-                  <TouchableOpacity onPress={() => setShowModal(false)}>
-                    <Ionicons name="close" size={24} color="#333" />
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>انتخاب دوره</Text>
+              <TouchableOpacity onPress={() => setShowCourseModal(false)}>
+                <Ionicons name="close" size={24} color={Colors.text} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={{ maxHeight: 400 }}>
+              {courses.length === 0 ? (
+                <Text style={styles.emptyText}>دوره‌ای ندارید</Text>
+              ) : (
+                courses.map((c) => (
+                  <TouchableOpacity
+                    key={c.id}
+                    style={styles.courseRow}
+                    onPress={() => {
+                      setLessonForm((p) => ({ ...p, courseId: c.id }));
+                      setShowCourseModal(false);
+                    }}
+                  >
+                    <Text style={styles.courseTitle}>{c.title}</Text>
+                    {lessonForm.courseId === c.id && (
+                      <Ionicons
+                        name="checkmark"
+                        size={20}
+                        color={Colors.primary}
+                      />
+                    )}
                   </TouchableOpacity>
-                </View>
-
-                <ScrollView style={styles.modalBody}>
-                  {/* Lesson Info */}
-                  <View style={styles.modalSection}>
-                    <Text style={styles.sectionTitle}>اطلاعات درس</Text>
-                    <View style={styles.infoGrid}>
-                      <View style={styles.infoItem}>
-                        <Ionicons name="calendar-outline" size={20} color="#666" />
-                        <Text style={styles.infoLabel}>تاریخ</Text>
-                        <Text style={styles.infoValue}>{selectedLesson.date}</Text>
-                      </View>
-                      <View style={styles.infoItem}>
-                        <Ionicons name="time-outline" size={20} color="#666" />
-                        <Text style={styles.infoLabel}>زمان</Text>
-                        <Text style={styles.infoValue}>{selectedLesson.time}</Text>
-                      </View>
-                      <View style={styles.infoItem}>
-                        <Ionicons name="school-outline" size={20} color="#666" />
-                        <Text style={styles.infoLabel}>کلاس</Text>
-                        <Text style={styles.infoValue}>{selectedLesson.class}</Text>
-                      </View>
-                      <View style={styles.infoItem}>
-                        <Ionicons name="flag-outline" size={20} color="#666" />
-                        <Text style={styles.infoLabel}>وضعیت</Text>
-                        <View style={[
-                          styles.statusBadge,
-                          { backgroundColor: selectedLesson.status === 'completed' ? '#4CAF50' : '#2196F3' }
-                        ]}>
-                          <Text style={styles.statusBadgeText}>
-                            {selectedLesson.status === 'completed' ? 'تکمیل شده' : 'برنامه‌ریزی شده'}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-                  </View>
-
-                  {/* Learning Objectives */}
-                  <View style={styles.modalSection}>
-                    <Text style={styles.sectionTitle}>اهداف یادگیری</Text>
-                    {selectedLesson.objectives.map((objective: string, index: number) => (
-                      <View key={index} style={styles.objectiveItem}>
-                        <Ionicons name="checkmark-circle" size={20} color="#4CAF50" />
-                        <Text style={styles.objectiveText}>{objective}</Text>
-                      </View>
-                    ))}
-                  </View>
-
-                  {/* Required Materials */}
-                  <View style={styles.modalSection}>
-                    <Text style={styles.sectionTitle}>مواد مورد نیاز</Text>
-                    {selectedLesson.materials.map((material: string, index: number) => (
-                      <View key={index} style={styles.materialItem}>
-                        <Ionicons name="document-text-outline" size={20} color="#2196F3" />
-                        <Text style={styles.materialText}>{material}</Text>
-                      </View>
-                    ))}
-                  </View>
-
-                  {/* Actions */}
-                  <View style={styles.modalActions}>
-                    <TouchableOpacity style={styles.actionButton}>
-                      <Ionicons name="pencil-outline" size={20} color="#2196F3" />
-                      <Text style={styles.actionText}>ویرایش درس</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.actionButton}>
-                      <Ionicons name="copy-outline" size={20} color="#4CAF50" />
-                      <Text style={styles.actionText}>تکثیر</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.actionButton}>
-                      <Ionicons name="share-outline" size={20} color="#9C27B0" />
-                      <Text style={styles.actionText}>اشتراک‌گذاری</Text>
-                    </TouchableOpacity>
-                  </View>
-                </ScrollView>
-              </>
-            )}
+                ))
+              )}
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -285,319 +1042,255 @@ export default function LessonPlannerPage() {
   );
 }
 
+function TabBtn({
+  icon,
+  label,
+  active,
+  onPress,
+  badge,
+}: {
+  icon: any;
+  label: string;
+  active: boolean;
+  onPress: () => void;
+  badge?: string;
+}) {
+  return (
+    <TouchableOpacity
+      style={[styles.tabBtn, active && styles.tabBtnActive]}
+      onPress={onPress}
+    >
+      <Ionicons
+        name={icon}
+        size={18}
+        color={active ? Colors.primary : Colors.textSecondary}
+      />
+      <Text style={[styles.tabText, active && styles.tabTextActive]}>
+        {label}
+        {badge ? ` ${badge}` : ""}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f5f5f5',
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 20,
-    backgroundColor: '#fff',
+  container: { flex: 1, backgroundColor: Colors.background },
+  loadingBox: { flex: 1, justifyContent: "center", alignItems: "center" },
+  loadingText: { marginTop: 12, color: Colors.textSecondary },
+  tabs: {
+    flexDirection: "row",
+    backgroundColor: Colors.card,
     borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0',
+    borderBottomColor: Colors.border,
   },
-  title: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: '#333',
-    textAlign: 'right',
-  },
-  addButton: {
-    backgroundColor: '#2196F3',
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  filterContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#fff',
-    margin: 16,
-    borderRadius: 12,
-    padding: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  filterButton: {
+  tabBtn: {
     flex: 1,
-    paddingVertical: 12,
-    alignItems: 'center',
-    borderRadius: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 14,
+    gap: 6,
+    borderBottomWidth: 2,
+    borderBottomColor: "transparent",
   },
-  filterButtonActive: {
-    backgroundColor: '#2196F3',
+  tabBtnActive: { borderBottomColor: Colors.primary },
+  tabText: { fontSize: 13, color: Colors.textSecondary },
+  tabTextActive: { color: Colors.primary, fontWeight: "600" },
+  content: { flex: 1, padding: 16 },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: "bold",
+    color: Colors.text,
+    marginBottom: 12,
   },
-  filterText: {
+  label: {
     fontSize: 14,
-    fontWeight: '500',
-    color: '#666',
+    fontWeight: "600",
+    color: Colors.text,
+    marginBottom: 8,
   },
-  filterTextActive: {
-    color: '#fff',
+  input: {
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 8,
+    padding: 12,
+    fontSize: 15,
+    color: Colors.text,
   },
-  calendarOverview: {
-    backgroundColor: '#fff',
-    margin: 16,
-    marginTop: 0,
-    padding: 16,
-    borderRadius: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
+  textArea: { minHeight: 90, textAlignVertical: "top" },
+  formGroup: { marginBottom: 16 },
+  row: { flexDirection: "row", alignItems: "center", marginBottom: 12 },
+  selector: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 8,
+    padding: 14,
   },
-  calendarHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  selectorText: { fontSize: 15, color: Colors.text },
+  hint: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  toggleRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     marginBottom: 16,
   },
-  calendarTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#333',
-    textAlign: 'right',
-  },
-  viewCalendarText: {
-    fontSize: 14,
-    color: '#2196F3',
-    fontWeight: '500',
-  },
-  calendarDays: {
-    flexDirection: 'row',
-  },
-  calendarDay: {
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginLeft: 8,
-  },
-  dayName: {
-    fontSize: 12,
-    color: '#666',
-    marginBottom: 4,
-  },
-  dayNumber: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  dayDot: {
-    backgroundColor: '#2196F3',
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  dayDotText: {
-    color: '#fff',
-    fontSize: 10,
-    fontWeight: 'bold',
-  },
-  lessonsList: {
-    flex: 1,
-    paddingHorizontal: 16,
-  },
-  lessonCard: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  lessonHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  lessonTitleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  statusIndicator: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginLeft: 8,
-  },
-  lessonTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#333',
-    flex: 1,
-    textAlign: 'right',
-  },
-  lessonMeta: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginBottom: 12,
-  },
-  metaItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginLeft: 16,
-    marginBottom: 4,
-  },
-  metaText: {
-    marginRight: 4,
-    fontSize: 14,
-    color: '#666',
-    textAlign: 'right',
-  },
-  objectivesContainer: {
-    backgroundColor: '#f8f9fa',
-    padding: 12,
+  uploadBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 14,
+    backgroundColor: "rgba(59,130,246,0.1)",
     borderRadius: 8,
-  },
-  objectivesTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#333',
+    gap: 8,
     marginBottom: 8,
-    textAlign: 'right',
   },
-  objectiveItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 4,
+  uploadText: { color: Colors.primary, fontWeight: "600", fontSize: 14 },
+  videoPreview: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    padding: 12,
+    backgroundColor: "rgba(16,185,129,0.1)",
+    borderRadius: 8,
+    marginBottom: 8,
   },
-  objectiveText: {
-    marginRight: 8,
+  videoText: { flex: 1, color: Colors.text, fontSize: 13 },
+  emptyState: { alignItems: "center", paddingVertical: 30 },
+  emptyText: {
     fontSize: 14,
-    color: '#666',
-    flex: 1,
-    textAlign: 'right',
+    color: Colors.textSecondary,
+    textAlign: "center",
+    marginTop: 12,
   },
-  moreText: {
+  editBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    padding: 10,
+    backgroundColor: "rgba(59,130,246,0.1)",
+    borderRadius: 8,
+    marginBottom: 14,
+  },
+  editBadgeText: {
     fontSize: 12,
-    color: '#2196F3',
-    marginTop: 4,
-    textAlign: 'right',
+    color: Colors.primary,
+    fontWeight: "600",
   },
+  questionHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 12,
+    marginBottom: 12,
+  },
+  addQBntn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  addQText: { color: "#fff", fontSize: 12, fontWeight: "600" },
+  questionCard: {
+    backgroundColor: Colors.card,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  qHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 10,
+  },
+  qBadge: { fontSize: 12, fontWeight: "600", color: Colors.primary },
+  optionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 6,
+  },
+  correctDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: Colors.border,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  correctDotActive: {
+    backgroundColor: Colors.success,
+    borderColor: Colors.success,
+  },
+  footer: {
+    flexDirection: "row",
+    padding: 16,
+    gap: 12,
+    backgroundColor: Colors.card,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+  },
+  btn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 15,
+    borderRadius: 8,
+    gap: 6,
+  },
+  cancelBtn: {
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  cancelText: { fontSize: 15, color: Colors.text, fontWeight: "600" },
+  saveBtn: { backgroundColor: Colors.primary },
+  saveText: { fontSize: 15, color: "#fff", fontWeight: "bold" },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "flex-end",
   },
   modalContent: {
-    backgroundColor: '#fff',
+    backgroundColor: Colors.background,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
-    maxHeight: '80%',
+    padding: 20,
+    maxHeight: "70%",
   },
   modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0',
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 16,
   },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    flex: 1,
-    textAlign: 'right',
-  },
-  modalBody: {
-    padding: 20,
-  },
-  modalSection: {
-    marginBottom: 24,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#333',
-    marginBottom: 12,
-    textAlign: 'right',
-  },
-  infoGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-  },
-  infoItem: {
-    width: '48%',
-    backgroundColor: '#f8f9fa',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 12,
-  },
-  infoLabel: {
-    fontSize: 12,
-    color: '#666',
-    marginTop: 4,
-    textAlign: 'right',
-  },
-  infoValue: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#333',
-    marginTop: 2,
-    textAlign: 'right',
-  },
-  statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 4,
-    alignSelf: 'flex-start',
-    marginTop: 4,
-  },
-  statusBadgeText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  materialItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f8f9fa',
-    padding: 12,
+  modalTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
+  courseRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    padding: 14,
+    backgroundColor: Colors.card,
     borderRadius: 8,
     marginBottom: 8,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
-  materialText: {
-    marginRight: 12,
-    fontSize: 14,
-    color: '#333',
-    flex: 1,
-    textAlign: 'right',
-  },
-  modalActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 24,
-  },
-  actionButton: {
-    flex: 1,
-    alignItems: 'center',
-    padding: 12,
-    backgroundColor: '#f8f9fa',
-    borderRadius: 8,
-    marginHorizontal: 4,
-  },
-  actionText: {
-    fontSize: 12,
-    color: '#333',
-    marginTop: 4,
-    textAlign: 'center',
-  },
+  courseTitle: { fontSize: 15, color: Colors.text },
 });

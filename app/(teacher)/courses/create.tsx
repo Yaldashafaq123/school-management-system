@@ -1,3 +1,6 @@
+/* eslint-disable react-hooks/set-state-in-effect */
+/* eslint-disable react-hooks/immutability */
+// app/(teacher)/course/create.tsx
 import { Header } from "@/components/Header";
 import { Colors } from "@/constants/Colors";
 import { apiRequest } from "@/src/config/api";
@@ -20,7 +23,6 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-// تعریف نوع داده‌ها
 interface Subject {
   id: number;
   name: string;
@@ -36,7 +38,7 @@ interface Class {
 interface FormData {
   title: string;
   subjectId: number | null;
-  subject: string; // For display
+  subject: string;
   classId: number | null;
   description: string;
   objectives: string[];
@@ -57,7 +59,6 @@ export default function CreateCourse() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
 
-  // State for dropdown visibility
   const [showClassModal, setShowClassModal] = useState(false);
   const [showSubjectModal, setShowSubjectModal] = useState(false);
 
@@ -74,12 +75,10 @@ export default function CreateCourse() {
     capacity: "",
   });
 
-  // دریافت اطلاعات اولیه
   useEffect(() => {
     fetchInitialData();
   }, []);
 
-  // دریافت درس‌ها بر اساس کلاس انتخاب شده
   useEffect(() => {
     if (formData.classId) {
       fetchSubjectsByClass(formData.classId);
@@ -91,10 +90,7 @@ export default function CreateCourse() {
   const fetchInitialData = async (): Promise<void> => {
     try {
       setFetchingData(true);
-
-      // دریافت صنف‌های موجود برای ایجاد دوره
       const classesResponse = await apiRequest("/teacher/available-classes");
-      // Handle different response formats
       const classesData = classesResponse.data || classesResponse || [];
       setClasses(classesData);
     } catch (error) {
@@ -112,41 +108,25 @@ export default function CreateCourse() {
   const fetchSubjectsByClass = async (classId: number): Promise<void> => {
     try {
       setFetchingSubjects(true);
-
-      // Validate classId
       if (!classId) {
-        console.log("No class ID provided");
         setSubjects([]);
         return;
       }
-
-      console.log("📚 Fetching subjects for class:", classId);
-
       const response = await apiRequest(
         `/teacher/subjects/by-class/${classId}`,
       );
-
-      console.log("📦 API Response:", response);
-
-      // Handle different response formats
-      let subjectsData = [];
-
+      let subjectsData: Subject[] = [];
       if (
         response &&
         response.success === true &&
         Array.isArray(response.data)
       ) {
-        // Standard format: { success: true, data: [...] }
         subjectsData = response.data;
       } else if (Array.isArray(response)) {
-        // Direct array format
         subjectsData = response;
       } else if (response && Array.isArray(response.subjects)) {
-        // Alternative format
         subjectsData = response.subjects;
       }
-
-      console.log(`✅ Found ${subjectsData.length} subjects:`, subjectsData);
       setSubjects(subjectsData);
     } catch (error) {
       console.error("❌ Error fetching subjects:", error);
@@ -159,19 +139,16 @@ export default function CreateCourse() {
 
   const pickImage = async (): Promise<void> => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-
     if (status !== "granted") {
       Alert.alert("مجوز لازم", "برای انتخاب عکس به دسترسی گالری نیاز دارید.");
       return;
     }
-
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
       allowsEditing: true,
       aspect: [16, 9],
       quality: 0.8,
     });
-
     if (!result.canceled) {
       setCourseImage(result.assets[0].uri);
     }
@@ -179,25 +156,19 @@ export default function CreateCourse() {
 
   const uploadImage = async (): Promise<string | null> => {
     if (!courseImage) return null;
-
     try {
       setUploadingImage(true);
-
       const formData = new FormData();
       formData.append("image", {
         uri: courseImage,
         type: "image/jpeg",
         name: "course.jpg",
       } as any);
-
       const response = await apiRequest("/upload", {
         method: "POST",
         body: formData,
-        headers: {
-          "Content-Type": "multipart/form-data",
-        },
+        headers: { "Content-Type": "multipart/form-data" },
       });
-
       return response.url;
     } catch (error) {
       console.error("Error uploading image:", error);
@@ -209,10 +180,7 @@ export default function CreateCourse() {
   };
 
   const handleAddItem = (type: "objectives" | "requirements"): void => {
-    setFormData({
-      ...formData,
-      [type]: [...formData[type], ""],
-    });
+    setFormData({ ...formData, [type]: [...formData[type], ""] });
   };
 
   const handleUpdateItem = (
@@ -290,12 +258,18 @@ export default function CreateCourse() {
     }
   };
 
+  const handleBack = (): void => {
+    if (step === 1) {
+      router.back();
+    } else {
+      setStep(step - 1);
+    }
+  };
+
   const handleSubmit = async (): Promise<void> => {
     try {
       setLoading(true);
-
-      // First upload image if selected
-      let thumbnailUrl = null;
+      let thumbnailUrl: string | null = null;
       if (courseImage) {
         thumbnailUrl = await uploadImage();
         if (!thumbnailUrl && courseImage) {
@@ -307,11 +281,7 @@ export default function CreateCourse() {
           return;
         }
       }
-
-      // پیدا کردن نام درس انتخاب شده
       const selectedSubject = subjects.find((s) => s.id === formData.subjectId);
-
-      // آماده‌سازی داده‌ها
       const courseData = {
         title: formData.title,
         description: formData.description,
@@ -328,16 +298,15 @@ export default function CreateCourse() {
           .filter((req) => req.trim() !== "")
           .map((text) => ({ text })),
       };
-
-      console.log("Sending course data:", courseData);
-
       await apiRequest("/teacher/courses", {
         method: "POST",
         body: JSON.stringify(courseData),
       });
-
       Alert.alert("موفقیت", "دوره با موفقیت ایجاد شد.", [
-        { text: "باشه", onPress: () => router.push("/(teacher)/courses") },
+        {
+          text: "باشه",
+          onPress: () => router.replace("/(teacher)/courses" as any),
+        },
       ]);
     } catch (error: any) {
       console.error("خطا در ایجاد دوره:", error);
@@ -345,12 +314,6 @@ export default function CreateCourse() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const getClassName = (classId: number | null): string => {
-    if (!classId) return "—";
-    const cls = classes.find((c) => c.id === classId);
-    return cls ? `${cls.name}${cls.section ? ` - ${cls.section}` : ""}` : "—";
   };
 
   const renderClassSelector = () => (
@@ -368,12 +331,16 @@ export default function CreateCourse() {
               <Ionicons name="close" size={24} color={Colors.text} />
             </TouchableOpacity>
           </View>
-
           <FlatList
             data={classes}
             keyExtractor={(item) => item.id.toString()}
             style={styles.modalList}
             showsVerticalScrollIndicator={true}
+            ListEmptyComponent={
+              <View style={styles.modalEmpty}>
+                <Text style={styles.modalEmptyText}>هیچ صنفی موجود نیست</Text>
+              </View>
+            }
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={styles.modalItem}
@@ -381,7 +348,7 @@ export default function CreateCourse() {
                   setFormData({
                     ...formData,
                     classId: item.id,
-                    subjectId: null, // Reset subject when class changes
+                    subjectId: null,
                   });
                   setShowClassModal(false);
                 }}
@@ -422,7 +389,6 @@ export default function CreateCourse() {
               <Ionicons name="close" size={24} color={Colors.text} />
             </TouchableOpacity>
           </View>
-
           {fetchingSubjects ? (
             <View style={styles.modalLoading}>
               <ActivityIndicator size="large" color={Colors.primary} />
@@ -506,7 +472,6 @@ export default function CreateCourse() {
         />
       </View>
 
-      {/* Class Selection - Modal */}
       <View style={styles.formGroup}>
         <Text style={styles.label}>صنف *</Text>
         {fetchingData ? (
@@ -533,7 +498,6 @@ export default function CreateCourse() {
         )}
       </View>
 
-      {/* Subject Selection - Modal */}
       <View style={styles.formGroup}>
         <Text style={styles.label}>درس *</Text>
         {!formData.classId ? (
@@ -678,95 +642,67 @@ export default function CreateCourse() {
     </View>
   );
 
-  const renderStep3 = () => {
-    const selectedSubject = subjects.find((s) => s.id === formData.subjectId);
+  const renderStep3 = () => (
+    <View style={styles.stepContent}>
+      <Text style={styles.stepTitle}>زمان‌بندی و ظرفیت</Text>
 
-    return (
-      <View style={styles.stepContent}>
-        <Text style={styles.stepTitle}>تنظیمات دوره</Text>
-
-        <View style={styles.formGroup}>
-          <Text style={styles.label}>مدت دوره (ساعت) *</Text>
-          <TextInput
-            style={styles.input}
-            value={formData.duration}
-            onChangeText={(text) =>
-              setFormData({ ...formData, duration: text })
-            }
-            placeholder="مثال: ۲۰"
-            placeholderTextColor={Colors.textSecondary}
-            keyboardType="numeric"
-            textAlign="right"
-          />
-        </View>
-
-        <View style={styles.formGroup}>
-          <Text style={styles.label}>ظرفیت دوره (نفر)</Text>
-          <TextInput
-            style={styles.input}
-            value={formData.capacity}
-            onChangeText={(text) =>
-              setFormData({ ...formData, capacity: text })
-            }
-            placeholder="مثال: ۵۰ (خالی = نامحدود)"
-            placeholderTextColor={Colors.textSecondary}
-            keyboardType="numeric"
-            textAlign="right"
-          />
-        </View>
-
-        <View style={styles.formGroup}>
-          <Text style={styles.label}>زمان‌بندی کلاس‌ها</Text>
-          <TextInput
-            style={[styles.input, styles.textArea]}
-            value={formData.schedule}
-            onChangeText={(text) =>
-              setFormData({ ...formData, schedule: text })
-            }
-            placeholder="مثال: روزهای زوج ساعت ۱۶-۱۸"
-            placeholderTextColor={Colors.textSecondary}
-            multiline
-            textAlign="right"
-          />
-        </View>
-
-        <View style={styles.summary}>
-          <Text style={styles.summaryTitle}>خلاصه دوره</Text>
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryLabel}>عنوان:</Text>
-            <Text style={styles.summaryValue}>{formData.title || "—"}</Text>
-          </View>
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryLabel}>درس:</Text>
-            <Text style={styles.summaryValue}>
-              {selectedSubject?.name || formData.subject || "—"}
-            </Text>
-          </View>
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryLabel}>صنف:</Text>
-            <Text style={styles.summaryValue}>
-              {getClassName(formData.classId)}
-            </Text>
-          </View>
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryLabel}>مدت:</Text>
-            <Text style={styles.summaryValue}>
-              {formData.duration ? `${formData.duration} ساعت` : "—"}
-            </Text>
-          </View>
-        </View>
-      </View>
-    );
-  };
-
-  if (fetchingData && step === 1) {
-    return (
-      <SafeAreaView style={styles.container} edges={["top"]}>
-        <Header
-          title="ایجاد دوره جدید"
-          showBack
-          onBackPress={() => router.back()}
+      <View style={styles.formGroup}>
+        <Text style={styles.label}>مدت دوره (ساعت) *</Text>
+        <TextInput
+          style={styles.input}
+          value={formData.duration}
+          onChangeText={(text) => setFormData({ ...formData, duration: text })}
+          placeholder="مثال: 20"
+          placeholderTextColor={Colors.textSecondary}
+          keyboardType="numeric"
+          textAlign="right"
         />
+      </View>
+
+      <View style={styles.formGroup}>
+        <Text style={styles.label}>برنامه کلاسی (اختیاری)</Text>
+        <TextInput
+          style={styles.input}
+          value={formData.schedule}
+          onChangeText={(text) => setFormData({ ...formData, schedule: text })}
+          placeholder="مثال: شنبه و دوشنبه ۱۰:۳۰"
+          placeholderTextColor={Colors.textSecondary}
+          textAlign="right"
+        />
+      </View>
+
+      <View style={styles.formGroup}>
+        <Text style={styles.label}>ظرفیت (اختیاری)</Text>
+        <TextInput
+          style={styles.input}
+          value={formData.capacity}
+          onChangeText={(text) => setFormData({ ...formData, capacity: text })}
+          placeholder="مثال: 30"
+          placeholderTextColor={Colors.textSecondary}
+          keyboardType="numeric"
+          textAlign="right"
+        />
+      </View>
+
+      <View style={styles.summary}>
+        <Text style={styles.summaryTitle}>خلاصه دوره</Text>
+        <SummaryRow label="عنوان" value={formData.title || "—"} />
+        <SummaryRow label="صنف" value={getSelectedClassName()} />
+        <SummaryRow label="درس" value={getSelectedSubjectName()} />
+        <SummaryRow
+          label="مدت"
+          value={formData.duration ? `${formData.duration} ساعت` : "—"}
+        />
+        <SummaryRow label="برنامه" value={formData.schedule || "—"} />
+        <SummaryRow label="ظرفیت" value={formData.capacity || "—"} />
+      </View>
+    </View>
+  );
+
+  if (fetchingData && classes.length === 0) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <Header title="ایجاد دوره" showBack onBackPress={() => router.back()} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={Colors.primary} />
           <Text style={styles.loadingText}>در حال بارگذاری...</Text>
@@ -777,40 +713,27 @@ export default function CreateCourse() {
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
-      <Header
-        title="ایجاد دوره جدید"
-        showBack
-        onBackPress={() => router.back()}
-      />
+      <Header title="ایجاد دوره جدید" showBack onBackPress={handleBack} />
 
-      <View style={styles.progressBar}>
-        {[1, 2, 3].map((stepNumber) => (
-          <View key={stepNumber} style={styles.progressStep}>
-            <View
-              style={[
-                styles.progressDot,
-                step >= stepNumber && styles.progressDotActive,
-              ]}
-            >
+      {/* Step indicator */}
+      <View style={styles.stepsBar}>
+        {[1, 2, 3].map((s) => (
+          <View key={s} style={styles.stepWrap}>
+            <View style={[styles.stepDot, step >= s && styles.stepDotActive]}>
               <Text
                 style={[
-                  styles.progressDotText,
-                  step >= stepNumber && styles.progressDotTextActive,
+                  styles.stepDotText,
+                  step >= s && styles.stepDotTextActive,
                 ]}
               >
-                {stepNumber}
+                {s}
               </Text>
             </View>
-            <Text
-              style={[
-                styles.progressLabel,
-                step >= stepNumber && styles.progressLabelActive,
-              ]}
-            >
-              {stepNumber === 1 && "اطلاعات پایه"}
-              {stepNumber === 2 && "توضیحات"}
-              {stepNumber === 3 && "تنظیمات"}
-            </Text>
+            {s < 3 && (
+              <View
+                style={[styles.stepLine, step > s && styles.stepLineActive]}
+              />
+            )}
           </View>
         ))}
       </View>
@@ -819,176 +742,131 @@ export default function CreateCourse() {
         {step === 1 && renderStep1()}
         {step === 2 && renderStep2()}
         {step === 3 && renderStep3()}
+        <View style={{ height: 40 }} />
       </ScrollView>
 
       <View style={styles.footer}>
         {step > 1 && (
           <TouchableOpacity
-            style={styles.backButton}
-            onPress={() => setStep(step - 1)}
+            style={[styles.button, styles.cancelButton]}
+            onPress={handleBack}
           >
-            <Ionicons name="chevron-forward" size={20} color={Colors.primary} />
-            <Text style={styles.backButtonText}>مرحله قبل</Text>
+            <Text style={styles.cancelButtonText}>قبلی</Text>
           </TouchableOpacity>
         )}
-
         <TouchableOpacity
           style={[
-            styles.nextButton,
-            (loading || uploadingImage) && styles.nextButtonDisabled,
-            step === 1 && { marginStart: 0 },
+            styles.button,
+            styles.submitButton,
+            loading && styles.submitButtonDisabled,
           ]}
           onPress={handleNext}
-          disabled={loading || uploadingImage}
+          disabled={loading}
         >
-          <Text style={styles.nextButtonText}>
-            {loading || uploadingImage
-              ? uploadingImage
-                ? "در حال آپلود..."
-                : "در حال ایجاد..."
-              : step === 3
-                ? "ایجاد دوره"
-                : "مرحله بعد"}
+          {loading ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Ionicons
+              name={step === 3 ? "checkmark" : "arrow-forward"}
+              size={20}
+              color="#fff"
+            />
+          )}
+          <Text style={styles.submitButtonText}>
+            {loading ? "در حال ذخیره..." : step === 3 ? "ایجاد دوره" : "بعدی"}
           </Text>
-          <Ionicons
-            name={step === 3 ? "checkmark" : "chevron-back"}
-            size={20}
-            color="#fff"
-          />
         </TouchableOpacity>
       </View>
     </SafeAreaView>
   );
 }
 
+function SummaryRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.summaryRow}>
+      <Text style={styles.summaryLabel}>{label}</Text>
+      <Text style={styles.summaryValue} numberOfLines={2}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 14,
-    color: Colors.textSecondary,
-  },
-  progressBar: {
+  container: { flex: 1, backgroundColor: Colors.background },
+  loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
+  loadingText: { marginTop: 12, fontSize: 14, color: Colors.textSecondary },
+  content: { flex: 1 },
+  stepsBar: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: 20,
+    justifyContent: "center",
     paddingVertical: 16,
+    paddingHorizontal: 24,
     backgroundColor: Colors.card,
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
   },
-  progressStep: {
-    alignItems: "center",
-  },
-  progressDot: {
+  stepWrap: { flexDirection: "row", alignItems: "center" },
+  stepDot: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: Colors.border,
+    backgroundColor: Colors.background,
+    borderWidth: 2,
+    borderColor: Colors.border,
     justifyContent: "center",
     alignItems: "center",
-    marginBottom: 8,
   },
-  progressDotActive: {
+  stepDotActive: {
     backgroundColor: Colors.primary,
+    borderColor: Colors.primary,
   },
-  progressDotText: {
+  stepDotText: {
     fontSize: 14,
     fontWeight: "bold",
     color: Colors.textSecondary,
   },
-  progressDotTextActive: {
-    color: "#fff",
+  stepDotTextActive: { color: "#fff" },
+  stepLine: {
+    width: 40,
+    height: 2,
+    backgroundColor: Colors.border,
+    marginHorizontal: 4,
   },
-  progressLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  progressLabelActive: {
-    color: Colors.primary,
-    fontWeight: "500",
-  },
-  content: {
-    flex: 1,
-  },
-  stepContent: {
-    padding: 20,
-  },
+  stepLineActive: { backgroundColor: Colors.primary },
+  stepContent: { padding: 20 },
   stepTitle: {
     fontSize: 20,
     fontWeight: "bold",
     color: Colors.text,
-    marginBottom: 24,
+    marginBottom: 20,
     textAlign: "right",
   },
   imagePicker: {
-    marginBottom: 24,
-  },
-  courseImage: {
-    width: "100%",
-    height: 200,
+    height: 180,
+    backgroundColor: Colors.card,
     borderRadius: 12,
-    backgroundColor: Colors.border,
-  },
-  imagePlaceholder: {
-    width: "100%",
-    height: 200,
-    borderRadius: 12,
-    backgroundColor: Colors.border,
-    justifyContent: "center",
-    alignItems: "center",
     borderWidth: 2,
     borderColor: Colors.border,
     borderStyle: "dashed",
+    marginBottom: 20,
+    overflow: "hidden",
   },
+  courseImage: { width: "100%", height: "100%", resizeMode: "cover" },
+  imagePlaceholder: { flex: 1, justifyContent: "center", alignItems: "center" },
   imagePlaceholderText: {
     fontSize: 14,
     color: Colors.textSecondary,
     marginTop: 8,
   },
-  formGroup: {
-    marginBottom: 24,
-  },
+  formGroup: { marginBottom: 20 },
   label: {
     fontSize: 14,
-    fontWeight: "500",
+    fontWeight: "600",
     color: Colors.text,
     marginBottom: 8,
     textAlign: "right",
-  },
-  selectorButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: Colors.card,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingHorizontal: 12,
-    minHeight: 50,
-  },
-  selectorDisabled: {
-    opacity: 0.6,
-    backgroundColor: Colors.border,
-  },
-  selectorText: {
-    flex: 1,
-    fontSize: 16,
-    color: Colors.text,
-    padding: 12,
-    textAlign: "right",
-  },
-  selectorPlaceholder: {
-    color: Colors.textSecondary,
   },
   input: {
     backgroundColor: Colors.card,
@@ -996,29 +874,37 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     borderRadius: 8,
     padding: 12,
-    fontSize: 16,
+    fontSize: 15,
     color: Colors.text,
+  },
+  textArea: { minHeight: 100, textAlignVertical: "top" },
+  selectorButton: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 8,
+    padding: 14,
+  },
+  selectorDisabled: { opacity: 0.5 },
+  selectorText: {
+    fontSize: 15,
+    color: Colors.text,
+    flex: 1,
     textAlign: "right",
   },
-  textArea: {
-    minHeight: 100,
-    textAlignVertical: "top",
-  },
-  listContainer: {
-    maxHeight: 200,
-  },
+  selectorPlaceholder: { color: Colors.textSecondary },
+  listContainer: { maxHeight: 200 },
   listItem: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
     marginBottom: 8,
+    gap: 8,
   },
-  listInput: {
-    flex: 1,
-  },
-  removeItemButton: {
-    padding: 8,
-  },
+  listInput: { flex: 1 },
+  removeItemButton: { padding: 8 },
   addItemButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -1026,25 +912,47 @@ const styles = StyleSheet.create({
     padding: 12,
     backgroundColor: "rgba(59, 130, 246, 0.1)",
     borderRadius: 8,
+    gap: 6,
+    marginTop: 8,
+  },
+  addItemText: { fontSize: 14, color: Colors.primary, fontWeight: "600" },
+  footer: {
+    flexDirection: "row",
+    padding: 16,
+    gap: 12,
+    backgroundColor: Colors.card,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+  },
+  button: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 16,
+    borderRadius: 10,
     gap: 8,
   },
-  addItemText: {
-    fontSize: 14,
-    color: Colors.primary,
-    fontWeight: "500",
+  cancelButton: {
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
+  cancelButtonText: { fontSize: 16, color: Colors.text, fontWeight: "500" },
+  submitButton: { backgroundColor: Colors.primary },
+  submitButtonDisabled: { opacity: 0.5 },
+  submitButtonText: { fontSize: 16, color: "#fff", fontWeight: "bold" },
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
-    justifyContent: "center",
-    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "flex-end",
   },
   modalContent: {
-    backgroundColor: Colors.card,
-    borderRadius: 12,
-    width: "90%",
-    maxHeight: "80%",
-    overflow: "hidden",
+    backgroundColor: Colors.background,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: "75%",
+    paddingBottom: 20,
   },
   modalHeader: {
     flexDirection: "row",
@@ -1054,44 +962,24 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
   },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
-  modalList: {
-    maxHeight: 400,
-  },
+  modalTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
+  modalList: { padding: 16 },
   modalItem: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
+    backgroundColor: Colors.card,
+    borderRadius: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
-  modalItemText: {
-    fontSize: 16,
-    color: Colors.text,
-    textAlign: "right",
-  },
-  modalItemTextSelected: {
-    color: Colors.primary,
-    fontWeight: "600",
-  },
-  modalLoading: {
-    padding: 40,
-    alignItems: "center",
-  },
-  modalLoadingText: {
-    marginTop: 12,
-    fontSize: 14,
-    color: Colors.textSecondary,
-  },
-  modalEmpty: {
-    padding: 40,
-    alignItems: "center",
-  },
+  modalItemText: { fontSize: 15, color: Colors.text },
+  modalItemTextSelected: { color: Colors.primary, fontWeight: "bold" },
+  modalLoading: { padding: 40, alignItems: "center" },
+  modalLoadingText: { marginTop: 12, color: Colors.textSecondary },
+  modalEmpty: { padding: 40, alignItems: "center" },
   modalEmptyText: {
     fontSize: 14,
     color: Colors.textSecondary,
@@ -1101,71 +989,33 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.card,
     borderRadius: 12,
     padding: 16,
+    marginTop: 8,
     borderWidth: 1,
     borderColor: Colors.border,
-    marginTop: 16,
   },
   summaryTitle: {
     fontSize: 16,
     fontWeight: "bold",
     color: Colors.text,
-    marginBottom: 16,
+    marginBottom: 12,
     textAlign: "right",
   },
-  summaryItem: {
+  summaryRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8,
+    paddingVertical: 6,
   },
   summaryLabel: {
-    fontSize: 14,
+    fontSize: 13,
     color: Colors.textSecondary,
+    textAlign: "right",
   },
   summaryValue: {
-    fontSize: 14,
-    fontWeight: "500",
+    fontSize: 13,
     color: Colors.text,
-  },
-  footer: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    padding: 20,
-    backgroundColor: Colors.card,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    gap: 12,
-  },
-  backButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: "rgba(59, 130, 246, 0.1)",
-    borderRadius: 8,
-    gap: 8,
-  },
-  backButtonText: {
-    fontSize: 16,
-    color: Colors.primary,
     fontWeight: "500",
-  },
-  nextButton: {
+    textAlign: "left",
     flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: Colors.primary,
-    paddingVertical: 14,
-    borderRadius: 8,
-    gap: 8,
-  },
-  nextButtonDisabled: {
-    opacity: 0.7,
-  },
-  nextButtonText: {
-    color: "#fff",
-    fontSize: 16,
-    fontWeight: "bold",
+    marginLeft: 12,
   },
 });

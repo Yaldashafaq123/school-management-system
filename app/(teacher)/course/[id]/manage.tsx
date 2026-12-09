@@ -1,9 +1,11 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Image,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -53,6 +55,7 @@ interface CourseData {
   rating: number;
   is_active: boolean;
   created_at: string;
+  thumbnail_url?: string;
 }
 
 export default function CourseManagement() {
@@ -64,21 +67,52 @@ export default function CourseManagement() {
   const [students, setStudents] = useState<Student[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
+  const [lessonsCount, setLessonsCount] = useState<number>(0);
+  const [rating, setRating] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<
     "overview" | "students" | "assignments" | "exams"
   >("overview");
 
-  // In your fetchManagementData function
   const fetchManagementData = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await teacherCoursesApi.getCourseManagement(Number(id));
 
+      // 1. Main management payload
+      const response = await teacherCoursesApi.getCourseManagement(Number(id));
       if (response.success && response.data) {
         setCourse(response.data.course);
         setStudents(response.data.students || []);
         setAssignments(response.data.assignments || []);
         setExams(response.data.exams || []);
+        setRating(response.data.course?.rating || 0);
+      }
+
+      // 2. Lessons count (separate call — read-only)
+      try {
+        const lessonsRes = await teacherCoursesApi.getCourseLessons(Number(id));
+        if (lessonsRes.success && Array.isArray(lessonsRes.data)) {
+          setLessonsCount(lessonsRes.data.length);
+        }
+      } catch {
+        setLessonsCount(0);
+      }
+
+      // 3. Rating (from course detail — has it)
+      try {
+        const courseRes = await teacherCoursesApi.getCourse(Number(id));
+        if (courseRes.success && courseRes.data) {
+          setRating(courseRes.data.rating || 0);
+          // Update course thumbnail if we didn't have it
+          if (!course?.thumbnail_url && courseRes.data.thumbnail_url) {
+            setCourse((prev) =>
+              prev
+                ? { ...prev, thumbnail_url: courseRes.data.thumbnail_url }
+                : prev,
+            );
+          }
+        }
+      } catch {
+        // ignore — rating stays 0
       }
     } catch (error) {
       console.error("Error fetching course management:", error);
@@ -98,65 +132,15 @@ export default function CourseManagement() {
     await fetchManagementData();
   };
 
-  const handleAddStudent = () => {
-    Alert.prompt(
-      "افزودن دانش‌آموز",
-      "ایمیل دانش‌آموز را وارد کنید:",
-      [
-        { text: "لغو", style: "cancel" },
-        {
-          text: "افزودن",
-          onPress: async (email?: string) => {
-            if (email && email.includes("@")) {
-              try {
-                const response = await teacherCoursesApi.addStudent(
-                  Number(id),
-                  email,
-                );
-                if (response.success) {
-                  Alert.alert("موفقیت", "دانش‌آموز با موفقیت اضافه شد.");
-                  fetchManagementData();
-                }
-              } catch {
-                Alert.alert("خطا", "مشکلی در افزودن دانش‌آموز پیش آمد.");
-              }
-            } else {
-              Alert.alert("خطا", "ایمیل معتبر وارد کنید.");
-            }
-          },
-        },
-      ],
-      "plain-text",
-    );
-  };
-
-  const handleRemoveStudent = (studentId: number, studentName: string) => {
-    Alert.alert(
-      "حذف دانش‌آموز",
-      `آیا مطمئن هستید که می‌خواهید ${studentName} را از دوره حذف کنید؟`,
-      [
-        { text: "لغو", style: "cancel" },
-        {
-          text: "حذف",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              const response = await teacherCoursesApi.removeStudent(
-                Number(id),
-                studentId,
-              );
-              if (response.success) {
-                setStudents((prev) => prev.filter((s) => s.id !== studentId));
-                Alert.alert("موفقیت", "دانش‌آموز حذف شد");
-              }
-            } catch {
-              Alert.alert("خطا", "مشکلی در حذف دانش‌آموز پیش آمد.");
-            }
-          },
-        },
-      ],
-    );
-  };
+  // ── Compute assignment stats ──
+  const totalSubmissions = assignments.reduce((s, a) => s + a.submissions, 0);
+  const totalGraded = assignments.reduce((s, a) => s + a.graded, 0);
+  const gradedAssignments = assignments.filter((a) => a.average_grade > 0);
+  const overallAvgGrade =
+    gradedAssignments.length > 0
+      ? gradedAssignments.reduce((s, a) => s + a.average_grade, 0) /
+        gradedAssignments.length
+      : 0;
 
   if (loading && !refreshing) {
     return (
@@ -164,7 +148,7 @@ export default function CourseManagement() {
         <Header
           title="مدیریت دوره"
           showBack
-          onBackPress={() => router.back()} // ✅ FIXED: Use router.back() instead of push
+          onBackPress={() => router.back()}
         />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={Colors.primary} />
@@ -174,308 +158,363 @@ export default function CourseManagement() {
     );
   }
 
+  // ─────────────────────────────────────────────────────────
+  // Overview Tab (pure read-only)
+  // ─────────────────────────────────────────────────────────
   const renderOverview = () => (
     <View style={styles.tabContent}>
-      {/* Course Stats */}
-      {course && (
-        <View style={styles.statsGrid}>
-          <View style={styles.statCard}>
-            <Ionicons name="people" size={24} color={Colors.primary} />
-            <Text style={styles.statValue}>{course.student_count}</Text>
-            <Text style={styles.statLabel}>دانش‌آموز</Text>
-          </View>
+      {/* Course banner with thumbnail */}
+      {course?.thumbnail_url ? (
+        <Image
+          source={{ uri: course.thumbnail_url }}
+          style={styles.banner}
+          resizeMode="cover"
+        />
+      ) : null}
 
-          <View style={styles.statCard}>
-            <Ionicons name="star" size={24} color={Colors.warning} />
-            <Text style={styles.statValue}>{course.rating.toFixed(1)}</Text>
-            <Text style={styles.statLabel}>امتیاز</Text>
-          </View>
-          <View style={styles.statCard}>
-            <Ionicons name="time" size={24} color={Colors.info} />
-            <Text style={styles.statValue}>۲ ماه</Text>
-            <Text style={styles.statLabel}>مدت</Text>
-          </View>
+      {/* Stats cards — read-only metrics */}
+      <View style={styles.statsGrid}>
+        <View style={styles.statCard}>
+          <Ionicons name="people" size={22} color={Colors.primary} />
+          <Text style={styles.statValue}>{students.length}</Text>
+          <Text style={styles.statLabel}>دانش‌آموز</Text>
         </View>
-      )}
 
-      {/* Quick Actions */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>عملیات سریع</Text>
-        <View style={styles.quickActions}>
-          <TouchableOpacity
-            style={styles.quickAction}
-            onPress={() => router.push("/(teacher)/assignment/create" as any)}
-          >
-            <View
-              style={[
-                styles.quickActionIcon,
-                { backgroundColor: "rgba(59, 130, 246, 0.1)" },
-              ]}
-            >
-              <Ionicons name="document-text" size={24} color={Colors.primary} />
-            </View>
-            <Text style={styles.quickActionText}>کارخانگی جدید</Text>
-          </TouchableOpacity>
+        <View style={styles.statCard}>
+          <Ionicons name="play-circle" size={22} color={Colors.info} />
+          <Text style={styles.statValue}>{lessonsCount}</Text>
+          <Text style={styles.statLabel}>درس</Text>
+        </View>
 
-          <TouchableOpacity
-            style={styles.quickAction}
-            onPress={() => router.push("/(teacher)/exam/create" as any)}
-          >
-            <View
-              style={[
-                styles.quickActionIcon,
-                { backgroundColor: "rgba(245, 158, 11, 0.1)" },
-              ]}
-            >
-              <Ionicons name="clipboard" size={24} color={Colors.warning} />
-            </View>
-            <Text style={styles.quickActionText}>آزمون جدید</Text>
-          </TouchableOpacity>
+        <View style={styles.statCard}>
+          <Ionicons name="document-text" size={22} color={Colors.warning} />
+          <Text style={styles.statValue}>{assignments.length}</Text>
+          <Text style={styles.statLabel}>کارخانگی</Text>
+        </View>
 
-          <TouchableOpacity
-            style={styles.quickAction}
-            onPress={handleAddStudent}
-          >
-            <View
-              style={[
-                styles.quickActionIcon,
-                { backgroundColor: "rgba(16, 185, 129, 0.1)" },
-              ]}
-            >
-              <Ionicons name="person-add" size={24} color={Colors.success} />
-            </View>
-            <Text style={styles.quickActionText}>افزودن دانش‌آموز</Text>
-          </TouchableOpacity>
+        <View style={styles.statCard}>
+          <Ionicons name="clipboard" size={22} color="#8B5CF6" />
+          <Text style={styles.statValue}>{exams.length}</Text>
+          <Text style={styles.statLabel}>آزمون</Text>
         </View>
       </View>
 
-      {/* Recent Students */}
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>دانش‌آموزان اخیر</Text>
-          <TouchableOpacity onPress={() => setActiveTab("students")}>
-            <Text style={styles.seeAllText}>مشاهده همه</Text>
-          </TouchableOpacity>
+      {/* Rating card */}
+      <View style={styles.ratingCard}>
+        <View style={styles.ratingLeft}>
+          <Ionicons name="star" size={28} color={Colors.warning} />
+          <View style={{ marginLeft: 12 }}>
+            <Text style={styles.ratingLabel}>امتیاز دوره</Text>
+            <Text style={styles.ratingValue}>
+              {rating > 0 ? rating.toFixed(1) : "بدون امتیاز"}
+            </Text>
+          </View>
         </View>
-        <View style={styles.recentStudents}>
-          {students.slice(0, 3).map((student) => (
-            <TouchableOpacity key={student.id} style={styles.studentCard}>
-              <View style={styles.studentInfo}>
-                <View style={styles.studentAvatar}>
-                  <Text style={styles.avatarText}>
-                    {student.name.charAt(0)}
-                  </Text>
+        <View style={styles.ratingStars}>
+          {[1, 2, 3, 4, 5].map((star) => (
+            <Ionicons
+              key={star}
+              name={rating >= star ? "star" : "star-outline"}
+              size={18}
+              color={Colors.warning}
+            />
+          ))}
+        </View>
+      </View>
+
+      {/* Performance summary */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>خلاصه عملکرد</Text>
+
+        <View style={styles.perfRow}>
+          <Ionicons name="arrow-up-circle" size={20} color={Colors.primary} />
+          <Text style={styles.perfLabel}>کل تحویل کارخانگی</Text>
+          <Text style={styles.perfValue}>{totalSubmissions}</Text>
+        </View>
+
+        <View style={styles.perfRow}>
+          <Ionicons name="checkmark-circle" size={20} color={Colors.success} />
+          <Text style={styles.perfLabel}>تصحیح شده</Text>
+          <Text style={styles.perfValue}>
+            {totalGraded} / {totalSubmissions}
+          </Text>
+        </View>
+
+        <View style={styles.perfRow}>
+          <Ionicons name="trending-up" size={20} color={Colors.warning} />
+          <Text style={styles.perfLabel}>میانگین نمرات</Text>
+          <Text style={styles.perfValue}>
+            {overallAvgGrade > 0 ? overallAvgGrade.toFixed(1) : "—"}
+          </Text>
+        </View>
+
+        <View style={styles.perfRow}>
+          <Ionicons
+            name={course?.is_active ? "checkmark-circle" : "close-circle"}
+            size={20}
+            color={course?.is_active ? Colors.success : Colors.danger}
+          />
+          <Text style={styles.perfLabel}>وضعیت دوره</Text>
+          <Text
+            style={[
+              styles.perfValue,
+              { color: course?.is_active ? Colors.success : Colors.danger },
+            ]}
+          >
+            {course?.is_active ? "فعال" : "غیرفعال"}
+          </Text>
+        </View>
+      </View>
+
+      {/* Recent students preview */}
+      {students.length > 0 && (
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>دانش‌آموزان اخیر</Text>
+            {students.length > 3 && (
+              <TouchableOpacity onPress={() => setActiveTab("students")}>
+                <Text style={styles.seeAllText}>مشاهده همه</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          <View style={styles.recentStudents}>
+            {students.slice(0, 3).map((student) => (
+              <View key={student.id} style={styles.studentCard}>
+                <View style={styles.studentInfo}>
+                  <View style={styles.studentAvatar}>
+                    <Text style={styles.avatarText}>
+                      {(student.name || "؟").charAt(0)}
+                    </Text>
+                  </View>
+                  <View style={styles.studentDetails}>
+                    <Text style={styles.studentName}>{student.name}</Text>
+                    <Text style={styles.studentEmail}>{student.email}</Text>
+                  </View>
                 </View>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Students Tab — READ-ONLY (no add, no remove)
+  // ─────────────────────────────────────────────────────────
+  const renderStudents = () => (
+    <View style={styles.tabContent}>
+      <View style={styles.tabHeaderBar}>
+        <Text style={styles.tabCount}>{students.length} دانش‌آموز</Text>
+      </View>
+
+      {students.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons
+            name="people-outline"
+            size={56}
+            color={Colors.textSecondary}
+          />
+          <Text style={styles.emptyStateText}>
+            این دوره هنوز دانش‌آموزی ندارد
+          </Text>
+          <Text style={styles.emptyStateHint}>
+            برای افزودن دانش‌آموز به صفحه ویرایش دوره بروید
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.studentsList}>
+          {students.map((student) => (
+            <View key={student.id} style={styles.studentRow}>
+              <View style={styles.studentInfo}>
+                {student.profile_image ? (
+                  <Image
+                    source={{ uri: student.profile_image }}
+                    style={styles.studentAvatarImg}
+                  />
+                ) : (
+                  <View style={styles.studentAvatar}>
+                    <Text style={styles.avatarText}>
+                      {(student.name || "؟").charAt(0)}
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.studentDetails}>
                   <Text style={styles.studentName}>{student.name}</Text>
                   <Text style={styles.studentEmail}>{student.email}</Text>
                 </View>
               </View>
-              <View style={styles.studentProgress}>
-                <Text style={styles.progressText}>{student.progress}%</Text>
-                <View style={styles.progressBar}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      { width: `${student.progress}%` },
-                    ]}
-                  />
-                </View>
+              <View style={styles.studentBadge}>
+                <Ionicons
+                  name="checkmark-circle"
+                  size={18}
+                  color={Colors.success}
+                />
               </View>
-            </TouchableOpacity>
+            </View>
           ))}
         </View>
-      </View>
+      )}
     </View>
   );
 
-  const renderStudents = () => (
-    <View style={styles.tabContent}>
-      <View style={styles.studentsHeader}>
-        <Text style={styles.studentsCount}>{students.length} دانش‌آموز</Text>
-        <TouchableOpacity
-          style={styles.addStudentButton}
-          onPress={handleAddStudent}
-        >
-          <Ionicons name="add" size={20} color="#fff" />
-          <Text style={styles.addStudentText}>افزودن دانش‌آموز</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.studentsList}>
-        {students.map((student) => (
-          <View key={student.id} style={styles.studentRow}>
-            <View style={styles.studentInfo}>
-              <View style={styles.studentAvatar}>
-                <Text style={styles.avatarText}>{student.name.charAt(0)}</Text>
-              </View>
-              <View style={styles.studentDetails}>
-                <Text style={styles.studentName}>{student.name}</Text>
-                <Text style={styles.studentEmail}>{student.email}</Text>
-                <Text style={styles.studentLastActive}>
-                  آخرین فعالیت: {student.last_active}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.studentActions}>
-              <View style={styles.progressBadge}>
-                <Text style={styles.progressBadgeText}>
-                  {student.progress}%
-                </Text>
-              </View>
-
-              <TouchableOpacity
-                style={styles.messageButton}
-                onPress={() => {
-                  /* Navigate to messaging */
-                }}
-              >
-                <Ionicons name="chatbubble" size={20} color={Colors.primary} />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.removeButton}
-                onPress={() => handleRemoveStudent(student.id, student.name)}
-              >
-                <Ionicons name="trash" size={20} color={Colors.danger} />
-              </TouchableOpacity>
-            </View>
-          </View>
-        ))}
-      </View>
-    </View>
-  );
-
+  // ─────────────────────────────────────────────────────────
+  // Assignments Tab — READ-ONLY
+  // ─────────────────────────────────────────────────────────
   const renderAssignments = () => (
     <View style={styles.tabContent}>
-      <View style={styles.assignmentsHeader}>
-        <Text style={styles.assignmentsCount}>
-          {assignments.length} کارخانگی
-        </Text>
-        <TouchableOpacity
-          style={styles.createButton}
-          onPress={() => router.push("/(teacher)/assignment/create" as any)}
-        >
-          <Ionicons name="add" size={20} color="#fff" />
-          <Text style={styles.createButtonText}>کارخانگی جدید</Text>
-        </TouchableOpacity>
+      <View style={styles.tabHeaderBar}>
+        <Text style={styles.tabCount}>{assignments.length} کارخانگی</Text>
       </View>
 
-      <View style={styles.assignmentsList}>
-        {assignments.map((assignment) => (
-          <TouchableOpacity
-            key={assignment.id}
-            style={styles.assignmentRow}
-            onPress={() =>
-              router.push(`/(teacher)/assignment/${assignment.id}` as any)
-            }
-          >
-            <View style={styles.assignmentInfo}>
-              <Text style={styles.assignmentTitle}>{assignment.title}</Text>
-              <View style={styles.assignmentStats}>
-                <View style={styles.assignmentStat}>
-                  <Ionicons
-                    name="arrow-up-circle"
-                    size={14}
-                    color={Colors.textSecondary}
-                  />
-                  <Text style={styles.assignmentStatText}>
-                    {assignment.submissions} تحویل
-                  </Text>
-                </View>
-                <View style={styles.assignmentStat}>
-                  <Ionicons
-                    name="checkmark-circle"
-                    size={14}
-                    color={Colors.textSecondary}
-                  />
-                  <Text style={styles.assignmentStatText}>
-                    {assignment.graded} تصحیح شده
-                  </Text>
+      {assignments.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons
+            name="document-text-outline"
+            size={56}
+            color={Colors.textSecondary}
+          />
+          <Text style={styles.emptyStateText}>هنوز کارخانگی‌ای ایجاد نشده</Text>
+          <Text style={styles.emptyStateHint}>
+            برای ایجاد کارخانگی به صفحه ویرایش دوره بروید
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.assignmentsList}>
+          {assignments.map((assignment) => (
+            <View key={assignment.id} style={styles.assignmentRow}>
+              <View style={styles.assignmentInfo}>
+                <Text style={styles.assignmentTitle}>{assignment.title}</Text>
+                <View style={styles.assignmentStats}>
+                  <View style={styles.assignmentStat}>
+                    <Ionicons
+                      name="arrow-up-circle"
+                      size={14}
+                      color={Colors.textSecondary}
+                    />
+                    <Text style={styles.assignmentStatText}>
+                      {assignment.submissions} تحویل
+                    </Text>
+                  </View>
+                  <View style={styles.assignmentStat}>
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={14}
+                      color={Colors.textSecondary}
+                    />
+                    <Text style={styles.assignmentStatText}>
+                      {assignment.graded} تصحیح
+                    </Text>
+                  </View>
+                  <View style={styles.assignmentStat}>
+                    <Ionicons
+                      name="calendar"
+                      size={14}
+                      color={Colors.textSecondary}
+                    />
+                    <Text style={styles.assignmentStatText}>
+                      {assignment.due_date}
+                    </Text>
+                  </View>
                 </View>
               </View>
+              <View style={styles.assignmentGrade}>
+                {assignment.average_grade > 0 ? (
+                  <>
+                    <Text style={styles.gradeValue}>
+                      {assignment.average_grade.toFixed(1)}
+                    </Text>
+                    <Text style={styles.gradeLabel}>
+                      از {assignment.max_grade}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={styles.ungradedText}>در انتظار</Text>
+                )}
+              </View>
             </View>
-
-            <View style={styles.assignmentGrade}>
-              {assignment.average_grade > 0 ? (
-                <>
-                  <Text style={styles.gradeValue}>
-                    {assignment.average_grade.toFixed(1)}
-                  </Text>
-                  <Text style={styles.gradeLabel}>میانگین</Text>
-                </>
-              ) : (
-                <Text style={styles.ungradedText}>در انتظار تصحیح</Text>
-              )}
-            </View>
-          </TouchableOpacity>
-        ))}
-      </View>
+          ))}
+        </View>
+      )}
     </View>
   );
 
+  // ─────────────────────────────────────────────────────────
+  // Exams Tab — READ-ONLY
+  // ─────────────────────────────────────────────────────────
   const renderExams = () => (
     <View style={styles.tabContent}>
-      <View style={styles.examsHeader}>
-        <Text style={styles.examsCount}>{exams.length} آزمون</Text>
-        <TouchableOpacity
-          style={styles.createButton}
-          onPress={() => router.push("/(teacher)/exam/create" as any)}
-        >
-          <Ionicons name="add" size={20} color="#fff" />
-          <Text style={styles.createButtonText}>آزمون جدید</Text>
-        </TouchableOpacity>
+      <View style={styles.tabHeaderBar}>
+        <Text style={styles.tabCount}>{exams.length} آزمون</Text>
       </View>
 
-      <View style={styles.examsList}>
-        {exams.map((exam) => (
-          <TouchableOpacity
-            key={exam.id}
-            style={styles.examRow}
-            onPress={() => router.push(`/(public)/notifications` as any)}
-          >
-            <View style={styles.examInfo}>
-              <Text style={styles.examTitle}>{exam.title}</Text>
-              <View style={styles.examStats}>
-                <View style={styles.examStat}>
-                  <Ionicons
-                    name="people"
-                    size={14}
-                    color={Colors.textSecondary}
-                  />
-                  <Text style={styles.examStatText}>
-                    {exam.submissions} شرکت‌کننده
-                  </Text>
-                </View>
-                <View style={styles.examStat}>
-                  <Ionicons
-                    name="checkmark-circle"
-                    size={14}
-                    color={Colors.textSecondary}
-                  />
-                  <Text style={styles.examStatText}>
-                    {exam.graded} تصحیح شده
-                  </Text>
+      {exams.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons
+            name="clipboard-outline"
+            size={56}
+            color={Colors.textSecondary}
+          />
+          <Text style={styles.emptyStateText}>هنوز آزمونی ایجاد نشده</Text>
+          <Text style={styles.emptyStateHint}>
+            برای ایجاد آزمون به صفحه ویرایش دوره بروید
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.examsList}>
+          {exams.map((exam) => (
+            <View key={exam.id} style={styles.examRow}>
+              <View style={styles.examInfo}>
+                <Text style={styles.examTitle}>{exam.title}</Text>
+                <View style={styles.examStats}>
+                  <View style={styles.examStat}>
+                    <Ionicons
+                      name="calendar"
+                      size={14}
+                      color={Colors.textSecondary}
+                    />
+                    <Text style={styles.examStatText}>{exam.date}</Text>
+                  </View>
+                  <View style={styles.examStat}>
+                    <Ionicons
+                      name="star"
+                      size={14}
+                      color={Colors.textSecondary}
+                    />
+                    <Text style={styles.examStatText}>
+                      {exam.max_score} نمره
+                    </Text>
+                  </View>
+                  {exam.submissions > 0 && (
+                    <View style={styles.examStat}>
+                      <Ionicons
+                        name="people"
+                        size={14}
+                        color={Colors.textSecondary}
+                      />
+                      <Text style={styles.examStatText}>
+                        {exam.submissions} شرکت‌کننده
+                      </Text>
+                    </View>
+                  )}
                 </View>
               </View>
+              <View style={styles.examGradeBox}>
+                {exam.average_grade > 0 ? (
+                  <>
+                    <Text style={styles.gradeValue}>
+                      {exam.average_grade.toFixed(1)}
+                    </Text>
+                    <Text style={styles.gradeLabel}>میانگین</Text>
+                  </>
+                ) : (
+                  <Text style={styles.ungradedText}>—</Text>
+                )}
+              </View>
             </View>
-
-            <View style={styles.examGradeContainer}>
-              {exam.average_grade > 0 ? (
-                <>
-                  <Text style={styles.gradeValue}>
-                    {exam.average_grade.toFixed(1)}
-                  </Text>
-                  <Text style={styles.gradeLabel}>میانگین</Text>
-                </>
-              ) : (
-                <Text style={styles.ungradedText}>در انتظار</Text>
-              )}
-            </View>
-          </TouchableOpacity>
-        ))}
-      </View>
+          ))}
+        </View>
+      )}
     </View>
   );
 
@@ -484,20 +523,22 @@ export default function CourseManagement() {
       <Header
         title="مدیریت دوره"
         showBack
-        onBackPress={() => router.back()} // ✅ FIXED: Use router.back() instead of push
+        onBackPress={() => router.back()}
         rightComponent={
+          // ✅ Only "edit" remains — that's the escape hatch to the editable view
           <TouchableOpacity
-            onPress={() => router.push(`/(teacher)/course/${id}` as any)}
+            onPress={() => router.push(`/(teacher)/course/${id}/edit` as any)}
           >
-            <Ionicons name="settings" size={24} color={Colors.text} />
+            <Ionicons name="create" size={22} color={Colors.text} />
           </TouchableOpacity>
         }
       />
 
-      {/* Course Header */}
       {course && (
         <View style={styles.courseHeader}>
-          <Text style={styles.courseTitle}>{course.title}</Text>
+          <Text style={styles.courseTitle} numberOfLines={1}>
+            {course.title}
+          </Text>
           <View style={styles.courseStatus}>
             <Ionicons
               name={course.is_active ? "checkmark-circle" : "close-circle"}
@@ -516,96 +557,53 @@ export default function CourseManagement() {
         </View>
       )}
 
-      {/* Tab Navigation */}
+      {/* Tabs */}
       <View style={styles.tabContainer}>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === "overview" && styles.activeTab]}
-          onPress={() => setActiveTab("overview")}
-        >
-          <Ionicons
-            name="grid"
-            size={20}
-            color={
-              activeTab === "overview" ? Colors.primary : Colors.textSecondary
-            }
-          />
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === "overview" && styles.activeTabText,
-            ]}
+        {(
+          [
+            { key: "overview", icon: "grid", label: "خلاصه" },
+            {
+              key: "students",
+              icon: "people",
+              label: `دانش‌آموزان (${students.length})`,
+            },
+            {
+              key: "assignments",
+              icon: "document-text",
+              label: `کارخانگی (${assignments.length})`,
+            },
+            {
+              key: "exams",
+              icon: "clipboard",
+              label: `آزمون (${exams.length})`,
+            },
+          ] as const
+        ).map((tab) => (
+          <TouchableOpacity
+            key={tab.key}
+            style={[styles.tab, activeTab === tab.key && styles.activeTab]}
+            onPress={() => setActiveTab(tab.key)}
           >
-            خلاصه
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tab, activeTab === "students" && styles.activeTab]}
-          onPress={() => setActiveTab("students")}
-        >
-          <Ionicons
-            name="people"
-            size={20}
-            color={
-              activeTab === "students" ? Colors.primary : Colors.textSecondary
-            }
-          />
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === "students" && styles.activeTabText,
-            ]}
-          >
-            دانش‌آموزان ({students.length})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tab, activeTab === "assignments" && styles.activeTab]}
-          onPress={() => setActiveTab("assignments")}
-        >
-          <Ionicons
-            name="document-text"
-            size={20}
-            color={
-              activeTab === "assignments"
-                ? Colors.primary
-                : Colors.textSecondary
-            }
-          />
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === "assignments" && styles.activeTabText,
-            ]}
-          >
-            کارخانگی ({assignments.length})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tab, activeTab === "exams" && styles.activeTab]}
-          onPress={() => setActiveTab("exams")}
-        >
-          <Ionicons
-            name="clipboard"
-            size={20}
-            color={
-              activeTab === "exams" ? Colors.primary : Colors.textSecondary
-            }
-          />
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === "exams" && styles.activeTabText,
-            ]}
-          >
-            آزمون‌ها ({exams.length})
-          </Text>
-        </TouchableOpacity>
+            <Ionicons
+              name={tab.icon as any}
+              size={20}
+              color={
+                activeTab === tab.key ? Colors.primary : Colors.textSecondary
+              }
+            />
+            <Text
+              style={[
+                styles.tabText,
+                activeTab === tab.key && styles.activeTabText,
+              ]}
+              numberOfLines={1}
+            >
+              {tab.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
-      {/* Tab Content */}
       <ScrollView
         style={styles.content}
         refreshControl={
@@ -620,26 +618,18 @@ export default function CourseManagement() {
         {activeTab === "students" && renderStudents()}
         {activeTab === "assignments" && renderAssignments()}
         {activeTab === "exams" && renderExams()}
+        <View style={{ height: 40 }} />
       </ScrollView>
     </SafeAreaView>
   );
 }
 
+// ─── Styles ───
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 14,
-    color: Colors.textSecondary,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
+  loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
+  loadingText: { marginTop: 12, fontSize: 14, color: Colors.textSecondary },
+
   courseHeader: {
     paddingHorizontal: 16,
     paddingTop: 16,
@@ -650,6 +640,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 12,
   },
   courseTitle: {
     fontSize: 18,
@@ -657,15 +648,9 @@ const styles = StyleSheet.create({
     color: Colors.text,
     flex: 1,
   },
-  courseStatus: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  statusText: {
-    fontSize: 14,
-    fontWeight: "500",
-  },
+  courseStatus: { flexDirection: "row", alignItems: "center", gap: 6 },
+  statusText: { fontSize: 14, fontWeight: "500" },
+
   tabContainer: {
     flexDirection: "row",
     backgroundColor: Colors.card,
@@ -674,122 +659,134 @@ const styles = StyleSheet.create({
   },
   tab: {
     flex: 1,
-    flexDirection: "row",
+    flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 12,
-    gap: 6,
+    paddingVertical: 10,
+    gap: 4,
   },
-  activeTab: {
-    borderBottomWidth: 2,
-    borderBottomColor: Colors.primary,
+  activeTab: { borderBottomWidth: 2, borderBottomColor: Colors.primary },
+  tabText: { fontSize: 11, color: Colors.textSecondary },
+  activeTabText: { color: Colors.primary, fontWeight: "500" },
+
+  content: { flex: 1 },
+  tabContent: { padding: 16 },
+
+  banner: {
+    width: "100%",
+    height: 160,
+    borderRadius: 12,
+    marginBottom: 16,
+    backgroundColor: Colors.border,
   },
-  tabText: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  activeTabText: {
-    color: Colors.primary,
-    fontWeight: "500",
-  },
-  content: {
-    flex: 1,
-  },
-  tabContent: {
-    padding: 16,
-  },
+
   statsGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 12,
-    marginBottom: 24,
+    gap: 10,
+    marginBottom: 16,
   },
   statCard: {
-    width: "48%",
+    width: "47.5%",
     backgroundColor: Colors.card,
     borderRadius: 12,
-    padding: 16,
+    padding: 14,
     alignItems: "center",
     borderWidth: 1,
     borderColor: Colors.border,
   },
   statValue: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: Colors.text,
+    marginTop: 6,
+    marginBottom: 2,
+  },
+  statLabel: { fontSize: 11, color: Colors.textSecondary },
+
+  ratingCard: {
+    backgroundColor: Colors.card,
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  ratingLeft: { flexDirection: "row", alignItems: "center" },
+  ratingLabel: { fontSize: 12, color: Colors.textSecondary },
+  ratingValue: {
     fontSize: 18,
     fontWeight: "bold",
     color: Colors.text,
-    marginTop: 8,
-    marginBottom: 4,
+    marginTop: 2,
   },
-  statLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  section: {
-    marginBottom: 24,
-  },
+  ratingStars: { flexDirection: "row", gap: 3 },
+
+  section: { marginBottom: 20 },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 16,
+    marginBottom: 10,
   },
   sectionTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "bold",
     color: Colors.text,
+    marginBottom: 10,
   },
-  seeAllText: {
-    fontSize: 14,
-    color: Colors.primary,
-    fontWeight: "500",
-  },
-  quickActions: {
+  seeAllText: { fontSize: 13, color: Colors.primary, fontWeight: "500" },
+
+  perfRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 12,
-  },
-  quickAction: {
-    width: "48%",
     alignItems: "center",
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
     backgroundColor: Colors.card,
-    padding: 16,
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: Colors.border,
+    marginBottom: 8,
   },
-  quickActionIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-  quickActionText: {
-    fontSize: 12,
-    color: Colors.text,
-    fontWeight: "500",
-    textAlign: "center",
-  },
-  recentStudents: {
-    gap: 12,
-  },
+  perfLabel: { flex: 1, fontSize: 13, color: Colors.text },
+  perfValue: { fontSize: 14, fontWeight: "bold", color: Colors.text },
+
+  recentStudents: { gap: 10 },
   studentCard: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     backgroundColor: Colors.card,
     padding: 12,
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  studentInfo: {
+
+  tabHeaderBar: {
     flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
-    flex: 1,
-    gap: 12,
+    marginBottom: 14,
   },
+  tabCount: { fontSize: 15, fontWeight: "bold", color: Colors.text },
+
+  studentsList: { gap: 10 },
+  studentRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: Colors.card,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  studentInfo: { flexDirection: "row", alignItems: "center", flex: 1, gap: 12 },
   studentAvatar: {
     width: 40,
     height: 40,
@@ -798,234 +795,83 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  avatarText: {
-    color: "#fff",
-    fontSize: 16,
-    fontWeight: "bold",
-  },
-  studentDetails: {
-    flex: 1,
-  },
+  studentAvatarImg: { width: 40, height: 40, borderRadius: 20 },
+  avatarText: { color: "#fff", fontSize: 16, fontWeight: "bold" },
+  studentDetails: { flex: 1 },
   studentName: {
     fontSize: 14,
     fontWeight: "600",
     color: Colors.text,
     marginBottom: 2,
   },
-  studentEmail: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  studentProgress: {
-    alignItems: "flex-end",
-    gap: 4,
-  },
-  progressText: {
-    fontSize: 12,
-    color: Colors.success,
-    fontWeight: "500",
-  },
-  progressBar: {
-    width: 80,
-    height: 4,
-    backgroundColor: Colors.border,
-    borderRadius: 2,
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    backgroundColor: Colors.success,
-    borderRadius: 2,
-  },
-  studentsHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 16,
-  },
-  studentsCount: {
-    fontSize: 16,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
-  addStudentButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: Colors.primary,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
-    gap: 6,
-  },
-  addStudentText: {
-    color: "#fff",
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  studentsList: {
-    gap: 12,
-  },
-  studentRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    backgroundColor: Colors.card,
-    padding: 16,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  studentActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  progressBadge: {
-    backgroundColor: "rgba(16, 185, 129, 0.1)",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  progressBadgeText: {
-    fontSize: 12,
-    color: Colors.success,
-    fontWeight: "bold",
-  },
-  messageButton: {
-    padding: 8,
-  },
-  removeButton: {
-    padding: 8,
-  },
-  studentLastActive: {
-    fontSize: 11,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  assignmentsHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 16,
-  },
-  assignmentsCount: {
-    fontSize: 16,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
-  createButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: Colors.primary,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
-    gap: 6,
-  },
-  createButtonText: {
-    color: "#fff",
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  assignmentsList: {
-    gap: 12,
-  },
+  studentEmail: { fontSize: 12, color: Colors.textSecondary },
+  studentBadge: { padding: 6 },
+
+  assignmentsList: { gap: 10 },
   assignmentRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     backgroundColor: Colors.card,
-    padding: 16,
+    padding: 14,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  assignmentInfo: {
-    flex: 1,
-  },
+  assignmentInfo: { flex: 1 },
   assignmentTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "600",
     color: Colors.text,
     marginBottom: 8,
   },
-  assignmentStats: {
-    flexDirection: "row",
-    gap: 16,
-  },
-  assignmentStat: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  assignmentStatText: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  assignmentGrade: {
-    alignItems: "center",
-  },
-  gradeValue: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: Colors.success,
-  },
-  gradeLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
+  assignmentStats: { flexDirection: "row", gap: 12, flexWrap: "wrap" },
+  assignmentStat: { flexDirection: "row", alignItems: "center", gap: 4 },
+  assignmentStatText: { fontSize: 11, color: Colors.textSecondary },
+  assignmentGrade: { alignItems: "center", minWidth: 60 },
+  gradeValue: { fontSize: 17, fontWeight: "bold", color: Colors.success },
+  gradeLabel: { fontSize: 10, color: Colors.textSecondary, marginTop: 2 },
   ungradedText: {
     fontSize: 12,
     color: Colors.textSecondary,
     fontStyle: "italic",
   },
-  examsHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 16,
-  },
-  examsCount: {
-    fontSize: 16,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
-  examsList: {
-    gap: 12,
-  },
+
+  examsList: { gap: 10 },
   examRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     backgroundColor: Colors.card,
-    padding: 16,
+    padding: 14,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  examInfo: {
-    flex: 1,
-  },
+  examInfo: { flex: 1 },
   examTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "600",
     color: Colors.text,
     marginBottom: 8,
   },
-  examStats: {
-    flexDirection: "row",
-    gap: 16,
+  examStats: { flexDirection: "row", gap: 12, flexWrap: "wrap" },
+  examStat: { flexDirection: "row", alignItems: "center", gap: 4 },
+  examStatText: { fontSize: 11, color: Colors.textSecondary },
+  examGradeBox: { alignItems: "center", minWidth: 60 },
+
+  emptyState: { alignItems: "center", paddingVertical: 50 },
+  emptyStateText: {
+    fontSize: 14,
+    color: Colors.textSecondary,
+    marginTop: 12,
+    textAlign: "center",
   },
-  examStat: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  examStatText: {
+  emptyStateHint: {
     fontSize: 12,
     color: Colors.textSecondary,
-  },
-  examGradeContainer: {
-    alignItems: "center",
+    marginTop: 6,
+    textAlign: "center",
+    opacity: 0.7,
   },
 });

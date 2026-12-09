@@ -1,9 +1,11 @@
+/* eslint-disable react-hooks/immutability */
 // app/(student)/courses.tsx
 import { CourseCard } from "@/components/CourseCard";
 import { Header } from "@/components/Header";
 import { Colors } from "@/constants/Colors";
 import { useAuth } from "@/contexts/AuthContext";
 import { Course, studentApi } from "@/src/config/studentApi";
+import { ensureEnrolled } from "@/src/utils/enrollment";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
@@ -74,8 +76,7 @@ export default function CoursesScreen() {
     try {
       const response = await studentApi.getMyCourses();
       if (response.success && response.data) {
-        const courses = response.data;
-        setEnrolledCourses(courses);
+        setEnrolledCourses(response.data);
       }
     } catch (error) {
       console.error("Error loading enrolled courses:", error);
@@ -91,8 +92,6 @@ export default function CoursesScreen() {
 
   const filterCourses = () => {
     let filtered = [...enrolledCourses];
-
-    // Apply search filter
     if (searchQuery) {
       filtered = filtered.filter(
         (course) =>
@@ -101,8 +100,19 @@ export default function CoursesScreen() {
           (course.teacher_name && course.teacher_name.includes(searchQuery)),
       );
     }
-
     setFilteredCourses(filtered);
+  };
+
+  /**
+   * Central navigation helper — auto-enrolls (idempotent) then navigates.
+   */
+  const openCourse = async (courseId: number) => {
+    const ok = await ensureEnrolled(courseId);
+    if (!ok) {
+      console.warn("Enrollment failed for course", courseId);
+      // Navigate anyway — course detail screen will retry.
+    }
+    router.push(`/(student)/course/${courseId}`);
   };
 
   const stats = {
@@ -172,7 +182,6 @@ export default function CoursesScreen() {
           />
         }
       >
-        {/* Class Info Banner */}
         {classInfo && (
           <View style={styles.classBanner}>
             <Ionicons name="school" size={20} color={Colors.primary} />
@@ -180,7 +189,6 @@ export default function CoursesScreen() {
           </View>
         )}
 
-        {/* Stats Summary */}
         <View style={styles.statsContainer}>
           <View style={styles.statItem}>
             <Text style={styles.statValue}>{stats.total}</Text>
@@ -200,7 +208,6 @@ export default function CoursesScreen() {
           </View>
         </View>
 
-        {/* Search Bar */}
         <View style={styles.searchContainer}>
           <Ionicons name="search" size={20} color={Colors.textSecondary} />
           <TextInput
@@ -222,7 +229,6 @@ export default function CoursesScreen() {
           )}
         </View>
 
-        {/* Courses Grid */}
         <View style={styles.coursesContainer}>
           <View style={styles.coursesHeader}>
             <Text style={styles.coursesTitle}>
@@ -250,36 +256,14 @@ export default function CoursesScreen() {
                 <View key={course.id} style={styles.courseCardWrapper}>
                   <CourseCard
                     course={transformCourseForCard(course)}
-                    onPress={async () => {
-                      try {
-                        // Enroll first if not enrolled
-                        if (!course.enrolled) {
-                          const result = await studentApi.enrollCourse(
-                            course.id,
-                          );
-
-                          if (!result.success) {
-                            Alert.alert("خطا", "ثبت نام در دوره انجام نشد");
-                            return;
-                          }
-                        }
-
-                        // Open course after successful enrollment
-                        router.push(`/(student)/course/${course.id}`);
-                      } catch (error) {
-                        console.error(error);
-                        Alert.alert("خطا", "مشکلی پیش آمد");
-                      }
-                    }}
+                    onPress={() => openCourse(course.id)}
                     showProgress={true}
                   />
-                  {/* Show Continue Button for courses in progress */}
+
                   {course.progress > 0 && course.progress < 100 && (
                     <TouchableOpacity
                       style={styles.continueButton}
-                      onPress={() =>
-                        router.push(`/(student)/course/${course.id}`)
-                      }
+                      onPress={() => openCourse(course.id)}
                     >
                       <Ionicons name="play-circle" size={18} color="#fff" />
                       <Text style={styles.continueButtonText}>
@@ -288,7 +272,6 @@ export default function CoursesScreen() {
                     </TouchableOpacity>
                   )}
 
-                  {/* Show Completed Badge for completed courses */}
                   {course.progress === 100 && (
                     <View style={styles.completedBadge}>
                       <Ionicons
@@ -300,13 +283,10 @@ export default function CoursesScreen() {
                     </View>
                   )}
 
-                  {/* Show Start Button for courses not started */}
                   {(!course.progress || course.progress === 0) && (
                     <TouchableOpacity
                       style={styles.startButton}
-                      onPress={() =>
-                        router.push(`/(student)/course/${course.id}`)
-                      }
+                      onPress={() => openCourse(course.id)}
                     >
                       <Ionicons name="play-circle" size={18} color="#fff" />
                       <Text style={styles.startButtonText}>شروع یادگیری</Text>
@@ -323,24 +303,15 @@ export default function CoursesScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  content: {
-    flex: 1,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
+  content: { flex: 1 },
   loadingContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
     padding: 20,
   },
-  loadingText: {
-    marginTop: 16,
-    fontSize: 16,
-    color: Colors.textSecondary,
-  },
+  loadingText: { marginTop: 16, fontSize: 16, color: Colors.textSecondary },
   classBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -354,11 +325,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     gap: 8,
   },
-  classBannerText: {
-    fontSize: 14,
-    color: Colors.text,
-    fontWeight: "500",
-  },
+  classBannerText: { fontSize: 14, color: Colors.text, fontWeight: "500" },
   statsContainer: {
     flexDirection: "row",
     backgroundColor: Colors.card,
@@ -368,20 +335,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  statItem: {
-    flex: 1,
-    alignItems: "center",
-  },
+  statItem: { flex: 1, alignItems: "center" },
   statValue: {
     fontSize: 24,
     fontWeight: "bold",
     color: Colors.text,
     marginBottom: 4,
   },
-  statLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
+  statLabel: { fontSize: 12, color: Colors.textSecondary },
   searchContainer: {
     flexDirection: "row",
     alignItems: "center",
@@ -400,28 +361,15 @@ const styles = StyleSheet.create({
     color: Colors.text,
     marginHorizontal: 12,
   },
-  coursesContainer: {
-    paddingHorizontal: 16,
-    marginBottom: 24,
-  },
-  coursesHeader: {
-    marginBottom: 16,
-  },
-  coursesTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
+  coursesContainer: { paddingHorizontal: 16, marginBottom: 24 },
+  coursesHeader: { marginBottom: 16 },
+  coursesTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
   coursesGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
     justifyContent: "space-between",
   },
-  courseCardWrapper: {
-    width: "48%",
-    marginBottom: 16,
-    position: "relative",
-  },
+  courseCardWrapper: { width: "48%", marginBottom: 16, position: "relative" },
   continueButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -433,11 +381,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 12,
     marginTop: -8,
   },
-  continueButtonText: {
-    color: "#fff",
-    fontSize: 12,
-    fontWeight: "bold",
-  },
+  continueButtonText: { color: "#fff", fontSize: 12, fontWeight: "bold" },
   startButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -449,11 +393,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 12,
     marginTop: -8,
   },
-  startButtonText: {
-    color: "#fff",
-    fontSize: 12,
-    fontWeight: "bold",
-  },
+  startButtonText: { color: "#fff", fontSize: 12, fontWeight: "bold" },
   completedBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -465,11 +405,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 12,
     marginTop: -8,
   },
-  completedBadgeText: {
-    color: Colors.success,
-    fontSize: 12,
-    fontWeight: "bold",
-  },
+  completedBadgeText: { color: Colors.success, fontSize: 12, fontWeight: "bold" },
   emptyState: {
     alignItems: "center",
     justifyContent: "center",

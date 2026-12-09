@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 // app/(teacher)/courses.tsx
 import { CourseCard } from "@/components/CourseCard";
 import { Header } from "@/components/Header";
@@ -121,6 +122,7 @@ export default function TeacherCourses() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchCourses();
   }, []);
 

@@ -1,6 +1,10 @@
 // src/config/teacherCoursesApi.ts
-import { apiRequest } from './api';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { apiRequest } from "./api";
+
+// ═══════════════════════════════════════════════════════════════════
+// TYPES
+// ═══════════════════════════════════════════════════════════════════
 
 export interface CourseObjective {
   id?: number;
@@ -22,9 +26,19 @@ export interface Lesson {
   order: number;
   thumbnail?: string;
   course_id?: number;
+  LessonAttachment?: LessonAttachment[];
 }
 
-// Updated Course interface to match backend
+export interface LessonAttachment {
+  id: number;
+  lessonId: number;
+  title: string;
+  type: "VIDEO" | "AUDIO" | "PDF" | "IMAGE" | "LINK";
+  url: string;
+  fileSize?: string;
+  createdAt?: string;
+}
+
 export interface Course {
   id: number;
   title: string;
@@ -45,6 +59,7 @@ export interface Course {
   created_at: string;
   objectives?: CourseObjective[];
   requirements?: CourseRequirement[];
+  lessons?: Lesson[];
 }
 
 export interface CourseStats {
@@ -61,6 +76,15 @@ export interface Student {
   email: string;
   progress: number;
   last_active: string;
+  profile_image?: string;
+}
+
+export interface AvailableStudent {
+  id: number;
+  name: string;
+  email: string;
+  class_name?: string;
+  class_section?: string;
   profile_image?: string;
 }
 
@@ -84,270 +108,396 @@ export interface Exam {
   date: string;
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// API CLIENT
+// ═══════════════════════════════════════════════════════════════════
+
+const API_BASE = process.env.EXPO_PUBLIC_API_URL || "http://localhost:3000/api";
+
+const authHeaders = async (): Promise<Record<string, string>> => {
+  const token = await AsyncStorage.getItem("auth_token");
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
 export const teacherCoursesApi = {
-  // Get all courses for teacher
-  getCourses: async (): Promise<{ success: boolean; data: Course[]; stats: CourseStats }> => {
-    try {
-      const response = await apiRequest('/teacher/courses', {
-        method: 'GET',
-      });
-      // Handle both response formats (if response.data is the array or response.courses is the array)
-      if (response.courses) {
-        return {
-          success: true,
-          data: response.courses,
-          stats: response.stats || { total: response.courses.length, active: 0, inactive: 0, totalStudents: 0, totalRevenue: 0 }
-        };
-      }
-      return response;
-    } catch (error) {
-      console.error('Error fetching courses:', error);
-      throw error;
+  // ─────────────────────────────────────────────────────────────
+  // COURSES
+  // ─────────────────────────────────────────────────────────────
+
+  getCourses: async (): Promise<{
+    success: boolean;
+    data: Course[];
+    stats: CourseStats;
+  }> => {
+    const response = await apiRequest("/teacher/courses", { method: "GET" });
+    if (response.courses) {
+      return {
+        success: true,
+        data: response.courses,
+        stats: response.stats || {
+          total: response.courses.length,
+          active: 0,
+          inactive: 0,
+          totalStudents: 0,
+          totalRevenue: 0,
+        },
+      };
     }
+    return response;
   },
 
-  // Get single course details
-  getCourse: async (id: number): Promise<{ success: boolean; data: Course }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}`, {
-        method: 'GET',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error fetching course:', error);
-      throw error;
-    }
+  getCourse: async (
+    id: number,
+  ): Promise<{ success: boolean; data: Course }> => {
+    return await apiRequest(`/teacher/courses/${id}`, { method: "GET" });
   },
 
-  // Get course with students, assignments, exams for management
-  getCourseManagement: async (id: number): Promise<{ 
-    success: boolean; 
+  getCourseManagement: async (
+    id: number,
+  ): Promise<{
+    success: boolean;
     data: {
       course: Course;
       students: Student[];
       assignments: Assignment[];
       exams: Exam[];
-    }
+    };
   }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}/manage`, {
-        method: 'GET',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error fetching course management:', error);
-      throw error;
-    }
+    return await apiRequest(`/teacher/courses/${id}/manage`, { method: "GET" });
   },
 
-  // Update course
-  updateCourse: async (id: number, data: any): Promise<{ success: boolean; message: string }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(data),
-      });
-      return response;
-    } catch (error) {
-      console.error('Error updating course:', error);
-      throw error;
-    }
+  updateCourse: async (
+    id: number,
+    data: any,
+  ): Promise<{ success: boolean; message: string }> => {
+    return await apiRequest(`/teacher/courses/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
   },
 
-  // Toggle course status
-  toggleCourseStatus: async (id: number): Promise<{ success: boolean; is_active: boolean }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}/toggle`, {
-        method: 'PATCH',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error toggling course status:', error);
-      throw error;
-    }
+  toggleCourseStatus: async (
+    id: number,
+  ): Promise<{ success: boolean; is_active: boolean }> => {
+    return await apiRequest(`/teacher/courses/${id}/toggle`, {
+      method: "PATCH",
+    });
   },
 
-  // Delete course
-  deleteCourse: async (id: number): Promise<{ success: boolean; message: string }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}`, {
-        method: 'DELETE',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error deleting course:', error);
-      throw error;
-    }
+  deleteCourse: async (
+    id: number,
+  ): Promise<{ success: boolean; message: string }> => {
+    return await apiRequest(`/teacher/courses/${id}`, { method: "DELETE" });
   },
 
-  // Get students in course
-  getCourseStudents: async (id: number): Promise<{ success: boolean; data: Student[] }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}/students`, {
-        method: 'GET',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error fetching course students:', error);
-      throw error;
-    }
+  createCourse: async (
+    data: any,
+  ): Promise<{ success: boolean; data: Course }> => {
+    return await apiRequest("/teacher/courses", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
   },
 
-  // Get assignments for course
-  getCourseAssignments: async (id: number): Promise<{ success: boolean; data: Assignment[] }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}/assignments`, {
-        method: 'GET',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error fetching course assignments:', error);
-      throw error;
-    }
+  // ─────────────────────────────────────────────────────────────
+  // STUDENTS IN COURSE
+  // ─────────────────────────────────────────────────────────────
+
+  getCourseStudents: async (
+    id: number,
+  ): Promise<{ success: boolean; data: Student[] }> => {
+    return await apiRequest(`/teacher/courses/${id}/students`, {
+      method: "GET",
+    });
   },
 
-  // Get exams for course
-  getCourseExams: async (id: number): Promise<{ success: boolean; data: Exam[] }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${id}/exams`, {
-        method: 'GET',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error fetching course exams:', error);
-      throw error;
-    }
+  addStudent: async (
+    courseId: number,
+    email: string,
+  ): Promise<{ success: boolean; message: string }> => {
+    return await apiRequest(`/teacher/courses/${courseId}/students`, {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
   },
 
-  // Add student to course
-  addStudent: async (courseId: number, email: string): Promise<{ success: boolean; message: string }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${courseId}/students`, {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      });
-      return response;
-    } catch (error) {
-      console.error('Error adding student:', error);
-      throw error;
-    }
+  addStudentById: async (
+    courseId: number,
+    studentId: number,
+  ): Promise<{ success: boolean; message: string }> => {
+    return await apiRequest(`/teacher/courses/${courseId}/students`, {
+      method: "POST",
+      body: JSON.stringify({ studentId }),
+    });
   },
 
-  // Remove student from course
-  removeStudent: async (courseId: number, studentId: number): Promise<{ success: boolean; message: string }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${courseId}/students/${studentId}`, {
-        method: 'DELETE',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error removing student:', error);
-      throw error;
-    }
+  removeStudent: async (
+    courseId: number,
+    studentId: number,
+  ): Promise<{ success: boolean; message: string }> => {
+    return await apiRequest(
+      `/teacher/courses/${courseId}/students/${studentId}`,
+      { method: "DELETE" },
+    );
   },
 
-  // Upload course image
-  uploadImage: async (imageUri: string): Promise<{ success: boolean; url: string }> => {
-    try {
-      const formData = new FormData();
-      formData.append('image', {
-        uri: imageUri,
-        type: 'image/jpeg',
-        name: 'course.jpg',
-      } as any);
-
-      const token = await AsyncStorage.getItem('auth_token');
-      const response = await fetch(`${process.env.EXPO_PUBLIC_API_URL}/upload`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-        body: formData,
-      });
-
-      const data = await response.json();
-      return { success: true, url: data.url || data.imageUrl || '' };
-    } catch (error) {
-      console.error('Error uploading image:', error);
-      throw error;
-    }
+  getAvailableStudents: async (
+    courseId: number,
+  ): Promise<{ success: boolean; data: AvailableStudent[] }> => {
+    return await apiRequest(`/teacher/courses/${courseId}/available-students`, {
+      method: "GET",
+    });
   },
 
-  // Get course lessons
-  getCourseLessons: async (courseId: number): Promise<{ success: boolean; data: Lesson[] }> => {
-    try {
-      const response = await apiRequest(`/teacher/courses/${courseId}/lessons`, {
-        method: 'GET',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error fetching lessons:', error);
-      throw error;
-    }
+  // ─────────────────────────────────────────────────────────────
+  // COURSE SUB-RESOURCES
+  // ─────────────────────────────────────────────────────────────
+
+  getCourseAssignments: async (
+    id: number,
+  ): Promise<{ success: boolean; data: Assignment[] }> => {
+    return await apiRequest(`/teacher/courses/${id}/assignments`, {
+      method: "GET",
+    });
   },
 
-  // Create lesson
-// In teacherCoursesApi.ts, update these methods:
+  getCourseExams: async (
+    id: number,
+  ): Promise<{ success: boolean; data: Exam[] }> => {
+    return await apiRequest(`/teacher/courses/${id}/exams`, { method: "GET" });
+  },
 
-// Create lesson
-createLesson: async (courseId: number, lessonData: Partial<Lesson>): Promise<{ success: boolean; data: Lesson }> => {
-  try {
-    // Convert from camelCase to what backend expects (videoUrl, not video_url)
-    const backendData = {
+  // ─────────────────────────────────────────────────────────────
+  // LESSONS
+  // ─────────────────────────────────────────────────────────────
+
+  getCourseLessons: async (
+    courseId: number,
+  ): Promise<{ success: boolean; data: Lesson[] }> => {
+    return await apiRequest(`/teacher/courses/${courseId}/lessons`, {
+      method: "GET",
+    });
+  },
+
+  createLesson: async (
+    courseId: number,
+    lessonData: Partial<Lesson>,
+  ): Promise<{ success: boolean; data: Lesson }> => {
+    const payload = {
       title: lessonData.title,
       description: lessonData.description,
-      videoUrl: lessonData.videoUrl,  // ← Use videoUrl
+      videoUrl: lessonData.videoUrl,
       duration: lessonData.duration,
       order: lessonData.order,
+      is_free: lessonData.isFree,
       isFree: lessonData.isFree,
-      thumbnail: lessonData.thumbnail
+      thumbnail: lessonData.thumbnail,
     };
-    
-    const response = await apiRequest(`/teacher/courses/${courseId}/lessons`, {
-      method: 'POST',
-      body: JSON.stringify(backendData),
+    return await apiRequest(`/teacher/courses/${courseId}/lessons`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
-    return response;
-  } catch (error) {
-    console.error('Error creating lesson:', error);
-    throw error;
-  }
-},
+  },
 
-// Update lesson
-updateLesson: async (lessonId: number, lessonData: Partial<Lesson>): Promise<{ success: boolean; data: Lesson }> => {
-  try {
-    const backendData = {
+  updateLesson: async (
+    lessonId: number,
+    lessonData: Partial<Lesson>,
+  ): Promise<{ success: boolean; data: Lesson }> => {
+    const payload = {
       title: lessonData.title,
       description: lessonData.description,
-      videoUrl: lessonData.videoUrl,  // ← Use videoUrl
+      videoUrl: lessonData.videoUrl,
       duration: lessonData.duration,
       order: lessonData.order,
+      is_free: lessonData.isFree,
       isFree: lessonData.isFree,
-      thumbnail: lessonData.thumbnail
+      thumbnail: lessonData.thumbnail,
     };
-    
-    const response = await apiRequest(`/teacher/lessons/${lessonId}`, {
-      method: 'PUT',
-      body: JSON.stringify(backendData),
+    return await apiRequest(`/teacher/lessons/${lessonId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
     });
-    return response;
-  } catch (error) {
-    console.error('Error updating lesson:', error);
-    throw error;
-  }
-},
+  },
 
-  // Delete lesson
-  deleteLesson: async (lessonId: number): Promise<{ success: boolean; message: string }> => {
-    try {
-      const response = await apiRequest(`/teacher/lessons/${lessonId}`, {
-        method: 'DELETE',
-      });
-      return response;
-    } catch (error) {
-      console.error('Error deleting lesson:', error);
-      throw error;
+  deleteLesson: async (
+    lessonId: number,
+  ): Promise<{ success: boolean; message: string }> => {
+    return await apiRequest(`/teacher/lessons/${lessonId}`, {
+      method: "DELETE",
+    });
+  },
+
+  reorderLessons: async (
+    courseId: number,
+    orders: { id: number; order: number }[],
+  ): Promise<{ success: boolean }> => {
+    return await apiRequest(`/teacher/courses/${courseId}/lessons/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ orders }),
+    });
+  },
+
+  getLessonDetails: async (
+    lessonId: number,
+  ): Promise<{ success: boolean; data?: any }> => {
+    return await apiRequest(`/teacher/lessons/${lessonId}/details`, {
+      method: "GET",
+    });
+  },
+
+  // ─────────────────────────────────────────────────────────────
+  // LESSON ATTACHMENTS
+  // ─────────────────────────────────────────────────────────────
+
+  addLessonAttachment: async (
+    lessonId: number,
+    data: { title: string; type: string; url: string; fileSize?: string },
+  ): Promise<{ success: boolean; data?: LessonAttachment }> => {
+    return await apiRequest(`/teacher/lessons/${lessonId}/attachments`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  deleteLessonAttachment: async (
+    lessonId: number,
+    attachmentId: number,
+  ): Promise<{ success: boolean }> => {
+    return await apiRequest(
+      `/teacher/lessons/${lessonId}/attachments/${attachmentId}`,
+      { method: "DELETE" },
+    );
+  },
+
+  // ─────────────────────────────────────────────────────────────
+  // UPLOADS
+  // ─────────────────────────────────────────────────────────────
+
+  uploadImage: async (
+    imageUri: string,
+  ): Promise<{ success: boolean; url: string }> => {
+    const formData = new FormData();
+    formData.append("image", {
+      uri: imageUri,
+      type: "image/jpeg",
+      name: "course.jpg",
+    } as any);
+
+    const headers = await authHeaders();
+    const response = await fetch(`${API_BASE}/upload`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    const data = await response.json();
+    return {
+      success: !!data.url,
+      url: data.url || data.imageUrl || "",
+    };
+  },
+
+  uploadMedia: async (
+    fileUri: string,
+    fileName: string,
+    mimeType: string,
+  ): Promise<{
+    success: boolean;
+    url: string;
+    type: string;
+    size: number;
+    mimeType?: string;
+  }> => {
+    const formData = new FormData();
+    formData.append("file", {
+      uri: fileUri,
+      type: mimeType,
+      name: fileName,
+    } as any);
+
+    const headers = await authHeaders();
+    const response = await fetch(`${API_BASE}/teacher/upload/media`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    if (!response.ok) {
+      const err = await response.text();
+      throw new Error(`Upload failed (${response.status}): ${err}`);
     }
+    return await response.json();
+  },
+
+  createLessonHomework: async (
+    lessonId: number,
+    data: {
+      title: string;
+      description?: string;
+      instructions?: string;
+      dueDate: string;
+      max_points: number;
+      is_published: boolean;
+    },
+  ): Promise<{ success: boolean; data?: any }> => {
+    return await apiRequest(`/teacher/lessons/${lessonId}/homework`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  createLessonExam: async (
+    lessonId: number,
+    data: {
+      title: string;
+      description?: string;
+      duration: number;
+      totalMarks: number;
+      isPublished: boolean;
+      questions: {
+        text: string;
+        type: "MCQ" | "SHORT";
+        options?: string[];
+        answer?: string;
+        marks: number;
+      }[];
+    },
+  ): Promise<{ success: boolean; data?: any }> => {
+    return await apiRequest(`/teacher/lessons/${lessonId}/exams`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  getLessonFullDetails: async (
+    lessonId: number,
+  ): Promise<{ success: boolean; data?: any }> => {
+    return await apiRequest(`/teacher/lessons/${lessonId}/details`, {
+      method: "GET",
+    });
+  },
+
+  // ─────────────────────────────────────────────────────────────
+  // SUBJECTS / CLASSES (needed by edit + create)
+  // ─────────────────────────────────────────────────────────────
+
+  getAvailableClasses: async (): Promise<{
+    success: boolean;
+    data: { id: number; name: string; section?: string }[];
+  }> => {
+    return await apiRequest("/teacher/available-classes", { method: "GET" });
+  },
+
+  getSubjects: async (): Promise<{
+    success: boolean;
+    data: { id: number; name: string }[];
+  }> => {
+    return await apiRequest("/teacher/subjects", { method: "GET" });
+  },
+
+  getSubjectsByClass: async (
+    classId: number,
+  ): Promise<{ success: boolean; data: { id: number; name: string }[] }> => {
+    return await apiRequest(`/teacher/subjects/by-class/${classId}`, {
+      method: "GET",
+    });
   },
 };

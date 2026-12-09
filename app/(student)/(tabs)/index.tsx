@@ -1,12 +1,10 @@
 /* eslint-disable react-hooks/immutability */
 // app/(student)/(tabs)/index.tsx
 import { CourseCard } from "@/components/CourseCard";
-import { NotificationBell } from "@/components/NotificationBell";
-
-import { Header } from "@/components/Header";
 import { Colors } from "@/constants/Colors";
 import { useAuth } from "@/contexts/AuthContext";
 import { DashboardData, studentApi } from "@/src/config/studentApi";
+import { ensureEnrolled } from "@/src/utils/enrollment";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
@@ -40,7 +38,6 @@ export default function StudentDashboard() {
     try {
       setLoading(true);
       const response = await studentApi.getDashboard();
-
       if (response.success && response.data) {
         setDashboardData(response.data);
       }
@@ -55,6 +52,20 @@ export default function StudentDashboard() {
     setRefreshing(true);
     await loadDashboardData();
     setRefreshing(false);
+  };
+
+  /**
+   * Central navigation helper:
+   *  1. Auto-enrolls (idempotent — safe even if already enrolled)
+   *  2. Navigates to the course detail screen on success
+   * If enrollment fails, still navigates — the course detail screen retries.
+   */
+  const openCourse = async (courseId: number) => {
+    const ok = await ensureEnrolled(courseId);
+    if (!ok) {
+      console.warn("Enrollment failed for course", courseId);
+    }
+    router.push(`/(student)/course/${courseId}`);
   };
 
   const getActivityIcon = (type: string) => {
@@ -116,7 +127,6 @@ export default function StudentDashboard() {
   const myCourses = dashboardData?.myCourses || [];
   const continueLearning = dashboardData?.continueLearning || [];
 
-  // Transform courses to match CourseCard expected format
   const transformCourseForCard = (course: any) => ({
     id: course.id,
     title: course.title,
@@ -128,7 +138,7 @@ export default function StudentDashboard() {
     subject_id: course.subject_id,
     is_general: course.is_general || false,
     progress: course.progress || 0,
-    enrolled: course.enrolled || true,
+    enrolled: course.enrolled ?? true,
     slug: course.slug || course.title.toLowerCase().replace(/\s/g, "-"),
     instructor: course.teacher_name || "نامشخص",
     revenue: 0,
@@ -153,21 +163,18 @@ export default function StudentDashboard() {
         />
       }
     >
-      
-      {/* Welcome Header with Notification Icon */}
+      {/* Welcome Header */}
       <LinearGradient
         colors={["#4F46E5", "#7C3AED"]}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={styles.welcomeCard}
       >
-        {/* Notification Icon - Top Right */}
         <TouchableOpacity
           style={styles.notificationIcon}
           onPress={() => router.push("/(public)/notifications")}
         >
           <Ionicons name="notifications-outline" size={24} color="#fff" />
-          {/* Optional: Add badge for unread count */}
           <View style={styles.notificationBadge}>
             <Text style={styles.notificationBadgeText}>3</Text>
           </View>
@@ -276,7 +283,7 @@ export default function StudentDashboard() {
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={styles.continueCard}
-                onPress={() => router.push(`/(student)/courses`)}
+                onPress={() => openCourse(item.id)}
               >
                 {item.thumbnail_url ? (
                   <Image
@@ -469,9 +476,7 @@ export default function StudentDashboard() {
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>فعالیت‌های اخیر</Text>
-          <TouchableOpacity
-          //  onPress={() => router.push("/(student)/activities")}
-          >
+          <TouchableOpacity>
             <Text style={styles.seeAllText}>مشاهده همه</Text>
           </TouchableOpacity>
         </View>
@@ -556,7 +561,7 @@ export default function StudentDashboard() {
             </Text>
             <TouchableOpacity
               style={styles.findCourseButton}
-              // onPress={() => router.push("/(student)/catalog")}
+              onPress={() => router.push("/(student)/courses")}
             >
               <Text style={styles.findCourseButtonText}>پیدا کردن دوره</Text>
             </TouchableOpacity>
@@ -573,16 +578,12 @@ export default function StudentDashboard() {
                 <View key={course.id} style={styles.courseCard}>
                   <CourseCard
                     course={transformedCourse}
-                    onPress={() =>
-                      router.push(`/(student)/course/${course.id}`)
-                    }
+                    onPress={() => openCourse(course.id)}
                     showProgress={true}
                   />
                   <TouchableOpacity
                     style={styles.continueButton}
-                    onPress={() =>
-                      router.push(`/(student)/course/${course.id}`)
-                    }
+                    onPress={() => openCourse(course.id)}
                   >
                     <Ionicons name="play-circle" size={20} color="#fff" />
                     <Text style={styles.continueButtonText}>ادامه</Text>
@@ -651,21 +652,14 @@ export default function StudentDashboard() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
   loadingContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: Colors.background,
   },
-  loadingText: {
-    marginTop: 16,
-    fontSize: 16,
-    color: Colors.textSecondary,
-  },
+  loadingText: { marginTop: 16, fontSize: 16, color: Colors.textSecondary },
   welcomeCard: {
     padding: 20,
     paddingTop: 60,
@@ -674,12 +668,7 @@ const styles = StyleSheet.create({
     marginBottom: 20,
     position: "relative",
   },
-  notificationIcon: {
-    position: "absolute",
-    top: 50,
-    right: 20,
-    zIndex: 10,
-  },
+  notificationIcon: { position: "absolute", top: 50, right: 20, zIndex: 10 },
   notificationBadge: {
     position: "absolute",
     top: -5,
@@ -692,11 +681,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 4,
   },
-  notificationBadgeText: {
-    color: "#fff",
-    fontSize: 10,
-    fontWeight: "bold",
-  },
+  notificationBadgeText: { color: "#fff", fontSize: 10, fontWeight: "bold" },
   welcomeContent: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -744,34 +729,17 @@ const styles = StyleSheet.create({
     color: Colors.text,
     marginBottom: 4,
   },
-  statLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-    textAlign: "center",
-  },
-  statTextContainer: {
-    alignItems: "center",
-  },
-  section: {
-    paddingHorizontal: 16,
-    marginBottom: 24,
-  },
+  statLabel: { fontSize: 12, color: Colors.textSecondary, textAlign: "center" },
+  statTextContainer: { alignItems: "center" },
+  section: { paddingHorizontal: 16, marginBottom: 24 },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 16,
   },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
-  seeAllText: {
-    fontSize: 14,
-    color: Colors.primary,
-    fontWeight: "500",
-  },
+  sectionTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
+  seeAllText: { fontSize: 14, color: Colors.primary, fontWeight: "500" },
   continueCard: {
     width: 280,
     height: 180,
@@ -779,38 +747,17 @@ const styles = StyleSheet.create({
     marginRight: 16,
     overflow: "hidden",
   },
-  continueImage: {
-    width: "100%",
-    height: "100%",
-    position: "absolute",
-  },
+  continueImage: { width: "100%", height: "100%", position: "absolute" },
   continueImagePlaceholder: {
     backgroundColor: Colors.card,
     justifyContent: "center",
     alignItems: "center",
   },
-  continueGradient: {
-    flex: 1,
-    justifyContent: "flex-end",
-    padding: 16,
-  },
-  continueContent: {
-    gap: 8,
-  },
-  continueTitle: {
-    fontSize: 16,
-    fontWeight: "bold",
-    color: "#fff",
-  },
-  continueLesson: {
-    fontSize: 12,
-    color: "rgba(255,255,255,0.9)",
-  },
-  progressContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
+  continueGradient: { flex: 1, justifyContent: "flex-end", padding: 16 },
+  continueContent: { gap: 8 },
+  continueTitle: { fontSize: 16, fontWeight: "bold", color: "#fff" },
+  continueLesson: { fontSize: 12, color: "rgba(255,255,255,0.9)" },
+  progressContainer: { flexDirection: "row", alignItems: "center", gap: 8 },
   progressBar: {
     flex: 1,
     height: 6,
@@ -818,22 +765,14 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     overflow: "hidden",
   },
-  progressFill: {
-    height: "100%",
-    backgroundColor: "#fff",
-    borderRadius: 3,
-  },
+  progressFill: { height: "100%", backgroundColor: "#fff", borderRadius: 3 },
   progressText: {
     fontSize: 12,
     color: "#fff",
     fontWeight: "600",
     minWidth: 30,
   },
-  quickActionsGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 12,
-  },
+  quickActionsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   quickAction: {
     width: "48%",
     alignItems: "center",
@@ -857,9 +796,7 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     textAlign: "center",
   },
-  examsList: {
-    gap: 12,
-  },
+  examsList: { gap: 12 },
   examCard: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -870,12 +807,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  examHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    flex: 1,
-  },
+  examHeader: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
   examIcon: {
     width: 48,
     height: 48,
@@ -883,47 +815,25 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  examInfo: {
-    flex: 1,
-  },
+  examInfo: { flex: 1 },
   examTitle: {
     fontSize: 16,
     fontWeight: "600",
     color: Colors.text,
     marginBottom: 4,
   },
-  examCourse: {
-    fontSize: 14,
-    color: Colors.textSecondary,
-    marginBottom: 8,
-  },
-  examDetails: {
-    flexDirection: "row",
-    gap: 16,
-  },
-  examDetail: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  examDetailText: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
+  examCourse: { fontSize: 14, color: Colors.textSecondary, marginBottom: 8 },
+  examDetails: { flexDirection: "row", gap: 16 },
+  examDetail: { flexDirection: "row", alignItems: "center", gap: 4 },
+  examDetailText: { fontSize: 12, color: Colors.textSecondary },
   examBadge: {
     backgroundColor: Colors.warning,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 12,
   },
-  examBadgeText: {
-    fontSize: 12,
-    color: "#fff",
-    fontWeight: "bold",
-  },
-  activitiesList: {
-    gap: 12,
-  },
+  examBadgeText: { fontSize: 12, color: "#fff", fontWeight: "bold" },
+  activitiesList: { gap: 12 },
   emptyActivities: {
     alignItems: "center",
     justifyContent: "center",
@@ -955,9 +865,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  activityContent: {
-    flex: 1,
-  },
+  activityContent: { flex: 1 },
   activityTitle: {
     fontSize: 14,
     fontWeight: "600",
@@ -969,23 +877,10 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     marginBottom: 4,
   },
-  activityCourse: {
-    fontSize: 11,
-    color: Colors.primary,
-    fontWeight: "500",
-  },
-  activityTime: {
-    fontSize: 11,
-    color: Colors.textSecondary,
-  },
-  coursesScroll: {
-    marginHorizontal: -16,
-    paddingHorizontal: 16,
-  },
-  courseCard: {
-    width: 280,
-    marginRight: 16,
-  },
+  activityCourse: { fontSize: 11, color: Colors.primary, fontWeight: "500" },
+  activityTime: { fontSize: 11, color: Colors.textSecondary },
+  coursesScroll: { marginHorizontal: -16, paddingHorizontal: 16 },
+  courseCard: { width: 280, marginRight: 16 },
   continueButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -996,11 +891,7 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 12,
     borderBottomRightRadius: 12,
   },
-  continueButtonText: {
-    color: "#fff",
-    fontSize: 14,
-    fontWeight: "bold",
-  },
+  continueButtonText: { color: "#fff", fontSize: 14, fontWeight: "bold" },
   emptyCourses: {
     alignItems: "center",
     justifyContent: "center",
@@ -1024,11 +915,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 8,
   },
-  findCourseButtonText: {
-    color: "#fff",
-    fontSize: 14,
-    fontWeight: "bold",
-  },
+  findCourseButtonText: { color: "#fff", fontSize: 14, fontWeight: "bold" },
   goalsCard: {
     backgroundColor: Colors.card,
     padding: 20,
@@ -1037,11 +924,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     gap: 20,
   },
-  goalItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 16,
-  },
+  goalItem: { flexDirection: "row", alignItems: "center", gap: 16 },
   goalIcon: {
     width: 48,
     height: 48,
@@ -1049,20 +932,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  goalInfo: {
-    flex: 1,
-  },
+  goalInfo: { flex: 1 },
   goalTitle: {
     fontSize: 14,
     fontWeight: "600",
     color: Colors.text,
     marginBottom: 8,
   },
-  goalProgress: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
+  goalProgress: { flexDirection: "row", alignItems: "center", gap: 12 },
   goalProgressBar: {
     flex: 1,
     height: 8,

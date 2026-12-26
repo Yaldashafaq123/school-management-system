@@ -1,3 +1,5 @@
+/* eslint-disable react-hooks/set-state-in-effect */
+ 
 import { Header } from "@/components/Header";
 import { Colors } from "@/constants/Colors";
 import { Lesson, teacherCoursesApi } from "@/src/config/teacherCoursesApi";
@@ -26,20 +28,16 @@ interface Subject {
   name: string;
 }
 
-interface Class {
-  id: number;
-  name: string;
-}
-
 export default function EditCourse() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [uploadingLessonThumb, setUploadingLessonThumb] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [classes, setClasses] = useState<Class[]>([]);
 
   const [formData, setFormData] = useState({
     title: "",
@@ -65,7 +63,19 @@ export default function EditCourse() {
     duration: "",
     is_free: false,
     order: 1,
+    thumbnail: "",
   });
+
+  const fetchCourseLessons = useCallback(async () => {
+    try {
+      const response = await teacherCoursesApi.getCourseLessons(Number(id));
+      if (response.success) {
+        setLessons(response.data || []);
+      }
+    } catch {
+      // Silently fail - just show empty lessons
+    }
+  }, [id]);
 
   const fetchCourseData = useCallback(async () => {
     try {
@@ -89,7 +99,6 @@ export default function EditCourse() {
         });
         setImage(course.thumbnail_url || null);
 
-        // Fetch lessons for this course
         await fetchCourseLessons();
       }
     } catch {
@@ -97,36 +106,11 @@ export default function EditCourse() {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, fetchCourseLessons]);
 
-  const fetchCourseLessons = async () => {
-    try {
-      const response = await teacherCoursesApi.getCourseLessons(Number(id));
-      if (response.success) {
-        setLessons(response.data || []);
-      }
-    } catch {
-      // Silently fail - just show empty lessons
-    }
-  };
-
-  const fetchSubjectsAndClasses = async () => {
+  const fetchSubjects = useCallback(async () => {
     try {
       const token = await AsyncStorage.getItem("auth_token");
-
-      // Fetch classes
-      const classesResponse = await fetch(
-        `${process.env.EXPO_PUBLIC_API_URL}/teacher/available-classes`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      );
-      const classesData = await classesResponse.json();
-      setClasses(classesData.data || []);
-
-      // Fetch subjects
       const subjectsResponse = await fetch(
         `${process.env.EXPO_PUBLIC_API_URL}/teacher/subjects`,
         {
@@ -140,15 +124,20 @@ export default function EditCourse() {
     } catch {
       // Silently fail
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchCourseData();
-    fetchSubjectsAndClasses();
-  }, [fetchCourseData]);
+    fetchSubjects();
+  }, [fetchCourseData, fetchSubjects]);
 
   const handleImagePick = async () => {
     try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("خطا", "دسترسی به گالری داده نشد.");
+        return;
+      }
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
@@ -168,42 +157,100 @@ export default function EditCourse() {
     }
   };
 
-  const uploadImage = async (): Promise<string | null> => {
-    if (!image || image === formData.thumbnail) return formData.thumbnail;
-
+  // ---------- Lesson Video / Thumbnail Pickers ----------
+  const handlePickLessonVideo = async () => {
     try {
-      setUploadingImage(true);
-      const token = await AsyncStorage.getItem("auth_token");
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("خطا", "دسترسی به گالری داده نشد.");
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+        allowsEditing: true,
+        quality: 0.9,
+      });
 
-      const formDataImage = new FormData();
-      formDataImage.append("image", {
-        uri: image,
-        type: "image/jpeg",
-        name: "course.jpg",
-      } as any);
-
-      const response = await fetch(
-        `${process.env.EXPO_PUBLIC_API_URL}/upload`,
-        {
-          method: "POST",
-          body: formDataImage,
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      );
-
-      const data = await response.json();
-      return data.url;
+      if (!result.canceled) {
+        const asset = result.assets[0];
+        setLessonForm((prev) => ({ ...prev, videoUrl: asset.uri }));
+      }
     } catch {
-      Alert.alert("خطا", "آپلود عکس با مشکل مواجه شد.");
-      return null;
-    } finally {
-      setUploadingImage(false);
+      Alert.alert("خطا", "مشکلی در انتخاب ویدیو پیش آمد.");
     }
   };
 
-  // Lesson Management Functions
+  const handlePickLessonThumbnail = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("خطا", "دسترسی به گالری داده نشد.");
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        aspect: [16, 9],
+        quality: 0.8,
+      });
+
+      if (!result.canceled) {
+        setLessonForm((prev) => ({ ...prev, thumbnail: result.assets[0].uri }));
+      }
+    } catch {
+      Alert.alert("خطا", "مشکلی در انتخاب تصویر پیش آمد.");
+    }
+  };
+
+  const isLocalUri = (uri?: string) =>
+    !!uri &&
+    (uri.startsWith("file://") ||
+      uri.startsWith("content://") ||
+      uri.startsWith("ph://"));
+
+  // Returns uploaded URL, or null on failure (never throws)
+  const uploadLessonVideo = async (
+    localUri: string,
+  ): Promise<string | null> => {
+    try {
+      setUploadingVideo(true);
+      const res = await teacherCoursesApi.uploadVideo(localUri);
+      if (!res.success || !res.url) {
+        throw new Error("NO_URL");
+      }
+      return res.url;
+    } catch (e: any) {
+      const msg = e?.message || "unknown";
+      console.error("Video upload error:", msg);
+      Alert.alert(
+        "آپلود ویدیو ناموفق بود",
+        `درس بدون ویدیو ذخیره می‌شود.\n\nجزئیات: ${msg}`,
+      );
+      return null;
+    } finally {
+      setUploadingVideo(false);
+    }
+  };
+
+  // Returns uploaded URL, or null on failure (never throws)
+  const uploadLessonThumbnail = async (
+    localUri: string,
+  ): Promise<string | null> => {
+    try {
+      setUploadingLessonThumb(true);
+      const res = await teacherCoursesApi.uploadImage(localUri);
+      if (!res.success || !res.url) throw new Error("NO_URL");
+      return res.url;
+    } catch (e: any) {
+      console.error("Thumbnail upload error:", e?.message);
+      Alert.alert("آپلود تصویر ناموفق بود", "درس بدون تصویر ذخیره می‌شود.");
+      return null;
+    } finally {
+      setUploadingLessonThumb(false);
+    }
+  };
+
+  // ---------- Lesson Management ----------
   const handleAddLesson = () => {
     setEditingLesson(null);
     setLessonForm({
@@ -213,6 +260,7 @@ export default function EditCourse() {
       duration: "",
       is_free: false,
       order: lessons.length + 1,
+      thumbnail: "",
     });
     setShowLessonModal(true);
   };
@@ -221,11 +269,12 @@ export default function EditCourse() {
     setEditingLesson(lesson);
     setLessonForm({
       title: lesson.title,
-      description: lesson.description,
-      videoUrl: lesson.videoUrl,
-      duration: lesson.duration?.toString() || "", // Convert number to string for display
+      description: lesson.description || "",
+      videoUrl: lesson.videoUrl || "",
+      duration: lesson.duration?.toString() || "",
       is_free: lesson.isFree,
       order: lesson.order,
+      thumbnail: lesson.thumbnail || "",
     });
     setShowLessonModal(true);
   };
@@ -251,19 +300,13 @@ export default function EditCourse() {
     ]);
   };
 
-  // FIXED: Convert duration to number before sending to API
   const handleSaveLesson = async () => {
+    // Only title is required now
     if (!lessonForm.title.trim()) {
       Alert.alert("خطا", "عنوان درس الزامی است.");
       return;
     }
 
-    if (!lessonForm.videoUrl.trim()) {
-      Alert.alert("خطا", "لینک ویدیو الزامی است.");
-      return;
-    }
-
-    // Validate duration is a number
     const durationNum = lessonForm.duration ? parseInt(lessonForm.duration) : 0;
     if (lessonForm.duration && isNaN(durationNum)) {
       Alert.alert("خطا", "مدت زمان باید یک عدد باشد");
@@ -271,13 +314,28 @@ export default function EditCourse() {
     }
 
     try {
+      // 1) Video: upload if local; if upload fails, save lesson WITHOUT video
+      let finalVideoUrl: string | null = lessonForm.videoUrl || null;
+      if (finalVideoUrl && isLocalUri(finalVideoUrl)) {
+        const uploaded = await uploadLessonVideo(finalVideoUrl);
+        finalVideoUrl = uploaded; // null if failed → lesson saves without video
+      }
+
+      // 2) Thumbnail: optional, same logic
+      let finalThumbnail: string | null = lessonForm.thumbnail || null;
+      if (finalThumbnail && isLocalUri(finalThumbnail)) {
+        const uploaded = await uploadLessonThumbnail(finalThumbnail);
+        finalThumbnail = uploaded;
+      }
+
       const lessonData = {
         title: lessonForm.title,
         description: lessonForm.description,
-        videoUrl: lessonForm.videoUrl,
-        duration: durationNum, // ✅ Convert string to number
+        videoUrl: finalVideoUrl || "", // empty string allowed by Prisma (videoUrl String?)
+        duration: durationNum,
         is_free: lessonForm.is_free,
         order: lessonForm.order,
+        thumbnail: finalThumbnail || undefined,
       };
 
       if (editingLesson && editingLesson.id) {
@@ -290,8 +348,7 @@ export default function EditCourse() {
         );
 
         if (response.success) {
-          // Update local state with the converted duration
-          const updatedLesson = {
+          const updatedLesson: Lesson = {
             ...editingLesson,
             ...lessonData,
             id: editingLesson.id,
@@ -316,8 +373,8 @@ export default function EditCourse() {
       }
       setShowLessonModal(false);
       setEditingLesson(null);
-    } catch (error) {
-      console.error("Error saving lesson:", error);
+    } catch (error: any) {
+      console.error("Error saving lesson:", error?.message);
       Alert.alert("خطا", "مشکلی در ذخیره درس پیش آمد.");
     }
   };
@@ -352,34 +409,38 @@ export default function EditCourse() {
       Alert.alert("خطا", "عنوان دوره الزامی است.");
       return false;
     }
-
     if (!formData.description.trim()) {
       Alert.alert("خطا", "توضیحات دوره الزامی است.");
       return false;
     }
-
     return true;
   };
 
-  // FIXED: Ensure duration is sent as number
   const handleSubmit = async () => {
     if (!validateForm()) return;
 
     setSaving(true);
 
     try {
-      // Upload image if changed
       let thumbnailUrl = formData.thumbnail;
       if (image && image !== formData.thumbnail) {
-        const uploaded = await teacherCoursesApi.uploadImage(image);
-        thumbnailUrl = uploaded.url;
+        setUploadingImage(true);
+        try {
+          const uploaded = await teacherCoursesApi.uploadImage(image);
+          thumbnailUrl = uploaded.url;
+        } catch {
+          Alert.alert(
+            "آپلود تصویر دوره ناموفق بود",
+            "دوره بدون تصویر ذخیره می‌شود.",
+          );
+        }
       }
 
       const updateData = {
         title: formData.title,
         description: formData.description,
         subject: formData.subject,
-        duration: parseInt(formData.duration) || 0, // ✅ Convert string to number
+        duration: parseInt(formData.duration) || 0,
         schedule: formData.schedule,
         capacity: formData.capacity ? parseInt(formData.capacity) : undefined,
         thumbnail: thumbnailUrl,
@@ -407,6 +468,7 @@ export default function EditCourse() {
       console.error("Error updating course:", error);
       Alert.alert("خطا", "مشکلی در ذخیره تغییرات پیش آمد.");
     } finally {
+      setUploadingImage(false);
       setSaving(false);
     }
   };
@@ -497,10 +559,10 @@ export default function EditCourse() {
           </TouchableOpacity>
         </View>
 
-        {/* Lessons Management - Students will watch these videos */}
+        {/* Lessons Management */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>درس‌های دوره (ویدیوها)</Text>
+            <Text style={styles.sectionTitle}>درس‌های دوره</Text>
             <TouchableOpacity
               style={styles.addButton}
               onPress={handleAddLesson}
@@ -521,7 +583,7 @@ export default function EditCourse() {
                 هنوز درسی اضافه نکرده‌اید
               </Text>
               <Text style={styles.emptyLessonsSubtext}>
-                دانش‌آموزان ویدیوهای هر درس را به ترتیب مشاهده خواهند کرد
+                درس‌ها می‌توانند ویدیو داشته باشند یا فقط متن باشند
               </Text>
               <TouchableOpacity
                 style={styles.addFirstButton}
@@ -543,6 +605,29 @@ export default function EditCourse() {
                 .sort((a, b) => (a.order || 0) - (b.order || 0))
                 .map((lesson, index) => (
                   <View key={lesson.id || index} style={styles.lessonItem}>
+                    {lesson.thumbnail ? (
+                      <Image
+                        source={{ uri: lesson.thumbnail }}
+                        style={styles.lessonThumb}
+                      />
+                    ) : (
+                      <View
+                        style={[
+                          styles.lessonThumb,
+                          styles.lessonThumbPlaceholder,
+                        ]}
+                      >
+                        <Ionicons
+                          name={
+                            lesson.videoUrl
+                              ? "videocam-outline"
+                              : "document-text-outline"
+                          }
+                          size={24}
+                          color={Colors.textSecondary}
+                        />
+                      </View>
+                    )}
                     <View style={styles.lessonContent}>
                       <View style={styles.lessonHeader}>
                         <View style={styles.lessonOrder}>
@@ -561,7 +646,7 @@ export default function EditCourse() {
                       </View>
 
                       <Text style={styles.lessonDescription} numberOfLines={2}>
-                        {lesson.description}
+                        {lesson.description || "بدون توضیحات"}
                       </Text>
 
                       <View style={styles.lessonFooter}>
@@ -572,8 +657,21 @@ export default function EditCourse() {
                             color={Colors.textSecondary}
                           />
                           <Text style={styles.lessonMetaText}>
-                            {lesson.duration} دقیقه
+                            {lesson.duration || 0} دقیقه
                           </Text>
+                          {!lesson.videoUrl && (
+                            <>
+                              <Ionicons
+                                name="alert-circle-outline"
+                                size={14}
+                                color={Colors.textSecondary}
+                                style={{ marginLeft: 8 }}
+                              />
+                              <Text style={styles.lessonMetaText}>
+                                بدون ویدیو
+                              </Text>
+                            </>
+                          )}
                         </View>
 
                         <View style={styles.lessonActions}>
@@ -587,7 +685,6 @@ export default function EditCourse() {
                               color={Colors.primary}
                             />
                           </TouchableOpacity>
-
                           <TouchableOpacity
                             style={styles.lessonAction}
                             onPress={() =>
@@ -690,7 +787,7 @@ export default function EditCourse() {
           </View>
         </View>
 
-        {/* Course Content - Objectives & Requirements */}
+        {/* Course Content */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>محتوای دوره</Text>
 
@@ -762,7 +859,6 @@ export default function EditCourse() {
         {/* Settings */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>تنظیمات</Text>
-
           <View style={styles.toggleGroup}>
             <View style={styles.toggleRow}>
               <Text style={styles.toggleLabel}>فعال‌سازی دوره</Text>
@@ -818,7 +914,7 @@ export default function EditCourse() {
         <View style={styles.spacer} />
       </ScrollView>
 
-      {/* Lesson Modal - For adding/editing videos */}
+      {/* Lesson Modal */}
       <Modal
         visible={showLessonModal}
         transparent
@@ -864,19 +960,97 @@ export default function EditCourse() {
                 />
               </View>
 
+              {/* VIDEO SECTION — OPTIONAL */}
               <View style={styles.modalFormGroup}>
-                <Text style={styles.modalLabel}>لینک ویدیو *</Text>
+                <Text style={styles.modalLabel}>ویدیو درس (اختیاری)</Text>
+
+                <TouchableOpacity
+                  style={styles.uploadButton}
+                  onPress={handlePickLessonVideo}
+                  disabled={uploadingVideo}
+                >
+                  <Ionicons
+                    name="cloud-upload-outline"
+                    size={20}
+                    color={Colors.primary}
+                  />
+                  <Text style={styles.uploadButtonText}>
+                    {isLocalUri(lessonForm.videoUrl)
+                      ? "تغییر ویدیو انتخاب‌شده"
+                      : lessonForm.videoUrl
+                        ? "تغییر ویدیو"
+                        : "آپلود ویدیو از گالری"}
+                  </Text>
+                </TouchableOpacity>
+
+                {isLocalUri(lessonForm.videoUrl) && (
+                  <View style={styles.localFileBadge}>
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={16}
+                      color={Colors.success}
+                    />
+                    <Text style={styles.localFileText} numberOfLines={1}>
+                      ویدیو انتخاب شد (در زمان ذخیره آپلود می‌شود)
+                    </Text>
+                  </View>
+                )}
+
+                <Text style={styles.modalHint}>
+                  یا لینک ویدیو را وارد کنید (اختیاری):
+                </Text>
                 <TextInput
                   style={styles.modalInput}
                   placeholder="https://example.com/video.mp4"
-                  value={lessonForm.videoUrl}
+                  value={
+                    isLocalUri(lessonForm.videoUrl) ? "" : lessonForm.videoUrl
+                  }
                   onChangeText={(text) =>
                     setLessonForm((prev) => ({ ...prev, videoUrl: text }))
                   }
                 />
+                {!!lessonForm.videoUrl && (
+                  <TouchableOpacity
+                    onPress={() =>
+                      setLessonForm((prev) => ({ ...prev, videoUrl: "" }))
+                    }
+                    style={{ marginTop: 6 }}
+                  >
+                    <Text style={{ color: Colors.danger, fontSize: 12 }}>
+                      حذف ویدیو
+                    </Text>
+                  </TouchableOpacity>
+                )}
                 <Text style={styles.modalHint}>
-                  می‌توانید از لینک‌های آپارات، یوتیوب یا سرور خود استفاده کنید
+                  اگر ویدیو ندارید، خالی بگذارید — درس بدون ویدیو ذخیره می‌شود
                 </Text>
+              </View>
+
+              {/* Optional thumbnail */}
+              <View style={styles.modalFormGroup}>
+                <Text style={styles.modalLabel}>
+                  تصویر پیش‌نمایش درس (اختیاری)
+                </Text>
+                <TouchableOpacity
+                  style={styles.uploadButton}
+                  onPress={handlePickLessonThumbnail}
+                  disabled={uploadingLessonThumb}
+                >
+                  <Ionicons
+                    name="image-outline"
+                    size={20}
+                    color={Colors.primary}
+                  />
+                  <Text style={styles.uploadButtonText}>
+                    {lessonForm.thumbnail ? "تغییر تصویر" : "انتخاب تصویر"}
+                  </Text>
+                </TouchableOpacity>
+                {lessonForm.thumbnail ? (
+                  <Image
+                    source={{ uri: lessonForm.thumbnail }}
+                    style={styles.lessonThumbPreview}
+                  />
+                ) : null}
               </View>
 
               <View style={styles.modalFormGroup}>
@@ -943,10 +1117,15 @@ export default function EditCourse() {
               <TouchableOpacity
                 style={[styles.modalButton, styles.modalSaveButton]}
                 onPress={handleSaveLesson}
+                disabled={uploadingVideo || uploadingLessonThumb}
               >
-                <Text style={styles.modalSaveButtonText}>
-                  {editingLesson ? "ذخیره" : "اضافه کردن"}
-                </Text>
+                {uploadingVideo || uploadingLessonThumb ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Text style={styles.modalSaveButtonText}>
+                    {editingLesson ? "ذخیره" : "اضافه کردن"}
+                  </Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -957,30 +1136,17 @@ export default function EditCourse() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
   loadingContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
     gap: 16,
   },
-  loadingText: {
-    fontSize: 16,
-    color: Colors.textSecondary,
-  },
-  headerActions: {
-    flexDirection: "row",
-    gap: 16,
-  },
-  headerButton: {
-    padding: 4,
-  },
-  content: {
-    flex: 1,
-  },
+  loadingText: { fontSize: 16, color: Colors.textSecondary },
+  headerActions: { flexDirection: "row", gap: 16 },
+  headerButton: { padding: 4 },
+  content: { flex: 1 },
   imageSection: {
     backgroundColor: Colors.card,
     padding: 16,
@@ -1000,11 +1166,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 16,
   },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
+  sectionTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
   imagePicker: {
     height: 200,
     backgroundColor: Colors.background,
@@ -1014,21 +1176,9 @@ const styles = StyleSheet.create({
     borderStyle: "dashed",
     overflow: "hidden",
   },
-  selectedImage: {
-    width: "100%",
-    height: "100%",
-    resizeMode: "cover",
-  },
-  imagePlaceholder: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  imagePlaceholderText: {
-    fontSize: 16,
-    color: Colors.text,
-    marginTop: 8,
-  },
+  selectedImage: { width: "100%", height: "100%", resizeMode: "cover" },
+  imagePlaceholder: { flex: 1, justifyContent: "center", alignItems: "center" },
+  imagePlaceholderText: { fontSize: 16, color: Colors.text, marginTop: 8 },
   addButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -1038,11 +1188,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     gap: 6,
   },
-  addButtonText: {
-    color: "#fff",
-    fontSize: 14,
-    fontWeight: "bold",
-  },
+  addButtonText: { color: "#fff", fontSize: 14, fontWeight: "bold" },
   emptyLessons: {
     alignItems: "center",
     justifyContent: "center",
@@ -1067,19 +1213,9 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 8,
   },
-  addFirstButtonText: {
-    color: "#fff",
-    fontSize: 14,
-    fontWeight: "bold",
-  },
-  lessonsContainer: {
-    gap: 12,
-  },
-  lessonsCount: {
-    fontSize: 14,
-    color: Colors.textSecondary,
-    marginBottom: 8,
-  },
+  addFirstButtonText: { color: "#fff", fontSize: 14, fontWeight: "bold" },
+  lessonsContainer: { gap: 12 },
+  lessonsCount: { fontSize: 14, color: Colors.textSecondary, marginBottom: 8 },
   lessonItem: {
     flexDirection: "row",
     alignItems: "center",
@@ -1089,10 +1225,13 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     overflow: "hidden",
   },
-  lessonContent: {
-    flex: 1,
-    padding: 12,
+  lessonThumb: { width: 72, height: 72, resizeMode: "cover" },
+  lessonThumbPlaceholder: {
+    backgroundColor: "#e5e7eb",
+    justifyContent: "center",
+    alignItems: "center",
   },
+  lessonContent: { flex: 1, padding: 12 },
   lessonHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -1107,28 +1246,15 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  lessonOrderText: {
-    color: "#fff",
-    fontSize: 12,
-    fontWeight: "bold",
-  },
-  lessonTitle: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: "600",
-    color: Colors.text,
-  },
+  lessonOrderText: { color: "#fff", fontSize: 12, fontWeight: "bold" },
+  lessonTitle: { flex: 1, fontSize: 15, fontWeight: "600", color: Colors.text },
   freeBadge: {
     backgroundColor: "rgba(16, 185, 129, 0.1)",
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 4,
   },
-  freeBadgeText: {
-    fontSize: 10,
-    color: Colors.success,
-    fontWeight: "bold",
-  },
+  freeBadgeText: { fontSize: 10, color: Colors.success, fontWeight: "bold" },
   lessonDescription: {
     fontSize: 13,
     color: Colors.textSecondary,
@@ -1140,25 +1266,11 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  lessonMeta: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  lessonMetaText: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  lessonActions: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  lessonAction: {
-    padding: 4,
-  },
-  formGroup: {
-    marginBottom: 20,
-  },
+  lessonMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
+  lessonMetaText: { fontSize: 12, color: Colors.textSecondary },
+  lessonActions: { flexDirection: "row", gap: 8 },
+  lessonAction: { padding: 4 },
+  formGroup: { marginBottom: 20 },
   label: {
     fontSize: 14,
     fontWeight: "600",
@@ -1175,15 +1287,8 @@ const styles = StyleSheet.create({
     color: Colors.text,
     textAlign: "right",
   },
-  textArea: {
-    minHeight: 100,
-    textAlignVertical: "top",
-  },
-  chipContainer: {
-    flexDirection: "row",
-    gap: 8,
-    paddingVertical: 8,
-  },
+  textArea: { minHeight: 100, textAlignVertical: "top" },
+  chipContainer: { flexDirection: "row", gap: 8, paddingVertical: 8 },
   chip: {
     paddingHorizontal: 16,
     paddingVertical: 8,
@@ -1196,26 +1301,16 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primary,
     borderColor: Colors.primary,
   },
-  chipText: {
-    fontSize: 13,
-    color: Colors.text,
-  },
-  chipTextSelected: {
-    color: "#fff",
-    fontWeight: "bold",
-  },
+  chipText: { fontSize: 13, color: Colors.text },
+  chipTextSelected: { color: "#fff", fontWeight: "bold" },
   listItem: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     marginBottom: 8,
   },
-  listInput: {
-    flex: 1,
-  },
-  removeItemButton: {
-    padding: 8,
-  },
+  listInput: { flex: 1 },
+  removeItemButton: { padding: 8 },
   addItemButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -1225,35 +1320,17 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     gap: 8,
   },
-  addItemText: {
-    fontSize: 14,
-    color: Colors.primary,
-    fontWeight: "500",
-  },
-  toggleGroup: {
-    marginBottom: 20,
-  },
+  addItemText: { fontSize: 14, color: Colors.primary, fontWeight: "500" },
+  toggleGroup: { marginBottom: 20 },
   toggleRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 4,
   },
-  toggleLabel: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: Colors.text,
-  },
-  toggleDescription: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  actions: {
-    flexDirection: "row",
-    padding: 16,
-    gap: 12,
-    marginTop: 16,
-  },
+  toggleLabel: { fontSize: 14, fontWeight: "600", color: Colors.text },
+  toggleDescription: { fontSize: 12, color: Colors.textSecondary },
+  actions: { flexDirection: "row", padding: 16, gap: 12, marginTop: 16 },
   button: {
     flex: 1,
     flexDirection: "row",
@@ -1268,24 +1345,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  cancelButtonText: {
-    fontSize: 16,
-    color: Colors.text,
-  },
-  submitButton: {
-    backgroundColor: Colors.primary,
-  },
-  submitButtonDisabled: {
-    opacity: 0.5,
-  },
-  submitButtonText: {
-    fontSize: 16,
-    color: "#fff",
-    fontWeight: "bold",
-  },
-  spacer: {
-    height: 80,
-  },
+  cancelButtonText: { fontSize: 16, color: Colors.text },
+  submitButton: { backgroundColor: Colors.primary },
+  submitButtonDisabled: { opacity: 0.5 },
+  submitButtonText: { fontSize: 16, color: "#fff", fontWeight: "bold" },
+  spacer: { height: 80 },
   modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(0, 0, 0, 0.5)",
@@ -1297,7 +1361,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.background,
     borderRadius: 16,
     width: "100%",
-    maxHeight: "80%",
+    maxHeight: "85%",
     overflow: "hidden",
   },
   modalHeader: {
@@ -1308,18 +1372,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
   },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: Colors.text,
-  },
-  modalBody: {
-    padding: 16,
-    maxHeight: 400,
-  },
-  modalFormGroup: {
-    marginBottom: 20,
-  },
+  modalTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
+  modalBody: { padding: 16, maxHeight: 450 },
+  modalFormGroup: { marginBottom: 20 },
   modalLabel: {
     fontSize: 14,
     fontWeight: "600",
@@ -1336,15 +1391,8 @@ const styles = StyleSheet.create({
     color: Colors.text,
     textAlign: "right",
   },
-  modalTextArea: {
-    minHeight: 80,
-    textAlignVertical: "top",
-  },
-  modalHint: {
-    fontSize: 11,
-    color: Colors.textSecondary,
-    marginTop: 4,
-  },
+  modalTextArea: { minHeight: 80, textAlignVertical: "top" },
+  modalHint: { fontSize: 11, color: Colors.textSecondary, marginTop: 4 },
   modalToggleRow: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -1357,12 +1405,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: Colors.border,
   },
-  modalButton: {
-    flex: 1,
-    padding: 12,
-    borderRadius: 8,
-    alignItems: "center",
-  },
+  modalButton: { flex: 1, padding: 12, borderRadius: 8, alignItems: "center" },
   modalCancelButton: {
     backgroundColor: Colors.card,
     borderWidth: 1,
@@ -1373,12 +1416,36 @@ const styles = StyleSheet.create({
     color: Colors.text,
     fontWeight: "bold",
   },
-  modalSaveButton: {
-    backgroundColor: Colors.primary,
+  modalSaveButton: { backgroundColor: Colors.primary },
+  modalSaveButtonText: { fontSize: 14, color: "#fff", fontWeight: "bold" },
+  uploadButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    borderRadius: 8,
+    backgroundColor: "rgba(59, 130, 246, 0.08)",
+    marginBottom: 8,
   },
-  modalSaveButtonText: {
-    fontSize: 14,
-    color: "#fff",
-    fontWeight: "bold",
+  uploadButtonText: { fontSize: 14, color: Colors.primary, fontWeight: "600" },
+  localFileBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    padding: 8,
+    backgroundColor: "rgba(16, 185, 129, 0.1)",
+    borderRadius: 6,
+    marginBottom: 8,
+  },
+  localFileText: { fontSize: 12, color: Colors.success, flex: 1 },
+  lessonThumbPreview: {
+    width: "100%",
+    height: 120,
+    borderRadius: 8,
+    marginTop: 8,
+    resizeMode: "cover",
   },
 });

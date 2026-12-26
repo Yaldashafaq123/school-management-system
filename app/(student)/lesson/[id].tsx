@@ -1,6 +1,8 @@
-// app/(student)/lesson/[id].tsx - FULLY FIXED (expo-video)
+// app/(student)/lesson/[id].tsx — student lesson viewer
+// Shows the lesson PICTURE and/or VIDEO (both optional), resources, comments and quizzes.
 import { Colors } from "@/constants/Colors";
 import { studentApi } from "@/src/config/studentApi";
+import { resolveMediaUrl } from "@/src/config/studentCoursesApi";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -36,7 +38,7 @@ interface Comment {
   id: number;
   content: string;
   createdAt: string;
-  user: {
+  user?: {
     fullName: string;
     profileImage?: string;
   };
@@ -53,12 +55,12 @@ interface Quiz {
 interface LessonDetail {
   id: number;
   title: string;
-  description: string;
-  videoUrl: string;
+  description?: string | null;
+  videoUrl?: string | null; // OPTIONAL
   duration: string;
   order: number;
   isFree: boolean;
-  thumbnail: string;
+  thumbnail?: string | null; // OPTIONAL lesson picture
   courseId: number;
   courseTitle: string;
   teacherName: string;
@@ -66,6 +68,8 @@ interface LessonDetail {
   attachments: Attachment[];
   comments: Comment[];
   quizzes: Quiz[];
+  homework?: unknown[];
+  exams?: unknown[];
   isCompleted: boolean;
   lastPosition: number;
   prevLesson?: { id: number; title: string };
@@ -78,6 +82,11 @@ interface ApiResponse<T> {
   data?: T;
   message?: string;
 }
+
+type VideoSource =
+  | { type: "youtube"; videoId: string }
+  | { type: "video"; uri: string }
+  | { type: "external"; url: string };
 
 export default function LessonDetailScreen() {
   const router = useRouter();
@@ -95,12 +104,15 @@ export default function LessonDetailScreen() {
   } | null>(null);
   const [newComment, setNewComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [completing, setCompleting] = useState(false);
   const [activeTab, setActiveTab] = useState<
     "overview" | "resources" | "comments"
   >("overview");
   const [videoError, setVideoError] = useState(false);
   const [userStartedVideo, setUserStartedVideo] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
+  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const youtubePlayerRef = useRef<any>(null);
   const progressSaveInterval = useRef<ReturnType<typeof setInterval> | null>(
@@ -110,7 +122,7 @@ export default function LessonDetailScreen() {
   const isSeeking = useRef(false);
 
   // ---------------------------------------------------------------------------
-  // Video source resolution
+  // Video source resolution (video is OPTIONAL)
   // ---------------------------------------------------------------------------
   const extractYouTubeId = (url: string): string | null => {
     if (!url) return null;
@@ -126,25 +138,38 @@ export default function LessonDetailScreen() {
     return null;
   };
 
-  const getVideoSource = (url: string) => {
-    if (!url) return null;
+  const getVideoSource = (url: string): VideoSource | null => {
+    if (!url || !url.trim()) return null;
     if (url.includes("youtube.com") || url.includes("youtu.be")) {
       const videoId = extractYouTubeId(url);
       if (videoId) return { type: "youtube", videoId };
     }
-    if (url.match(/\.(mp4|mov|m4v|webm)$/i)) {
-      return { type: "video", uri: url };
+    const full = resolveMediaUrl(url); // makes /uploads/x.mp4 a full link
+    if (!full) return null;
+    if (/\.(mp4|mov|m4v|webm|m3u8)(\?.*)?$/i.test(full)) {
+      return { type: "video", uri: full };
     }
-    return null;
+    return { type: "external", url: full };
   };
 
   const videoSource = lesson?.videoUrl ? getVideoSource(lesson.videoUrl) : null;
   const isYouTube = videoSource?.type === "youtube";
   const isDirectVideo = videoSource?.type === "video";
-  const directVideoUri =
-    isDirectVideo && videoSource && "uri" in videoSource
-      ? videoSource.uri
-      : null;
+  const isExternal = videoSource?.type === "external";
+  const youtubeId = videoSource?.type === "youtube" ? videoSource.videoId : null;
+  const directVideoUri = videoSource?.type === "video" ? videoSource.uri : null;
+  const externalUrl = videoSource?.type === "external" ? videoSource.url : null;
+
+  // ---------------------------------------------------------------------------
+  // Lesson picture (OPTIONAL)
+  // ---------------------------------------------------------------------------
+  const thumbUrl = resolveMediaUrl(lesson?.thumbnail);
+  const hasPicture = !!thumbUrl && failedImage !== thumbUrl;
+
+  const onImageError = () => {
+    console.warn("[LESSON IMAGE] failed:", thumbUrl);
+    setFailedImage(thumbUrl);
+  };
 
   // ---------------------------------------------------------------------------
   // Load lesson detail (declared FIRST so everything else can reference it)
@@ -186,29 +211,40 @@ export default function LessonDetailScreen() {
 
   // ---------------------------------------------------------------------------
   // handleComplete (declared BEFORE effects that call it)
+  // `manual` = the student tapped the button (a lesson without video needs this)
   // ---------------------------------------------------------------------------
-  const handleComplete = useCallback(async () => {
-    if (lesson?.isCompleted) return;
-    try {
-      const response = (await studentApi.completeLesson(
-        Number(id),
-        currentTime,
-      )) as ApiResponse<any>;
-      if (response.success) {
-        Alert.alert("موفقیت", "درس با موفقیت تکمیل شد!");
-        loadLessonDetail();
+  const handleComplete = useCallback(
+    async (manual: boolean = false) => {
+      if (lesson?.isCompleted) return;
+      try {
+        if (manual) setCompleting(true);
+        const response = (await studentApi.completeLesson(
+          Number(id),
+          currentTime,
+        )) as ApiResponse<any>;
+        if (response.success) {
+          Alert.alert("موفقیت", "درس با موفقیت تکمیل شد!");
+          loadLessonDetail();
+        } else if (manual) {
+          Alert.alert("خطا", response.message || "مشکلی در ثبت تکمیل درس پیش آمد");
+        }
+      } catch (err) {
+        console.error("Error completing lesson:", err);
+        if (manual) Alert.alert("خطا", "مشکلی در ثبت تکمیل درس پیش آمد");
+      } finally {
+        if (manual) setCompleting(false);
       }
-    } catch (err) {
-      console.error("Error completing lesson:", err);
-    }
-  }, [lesson?.isCompleted, id, currentTime, loadLessonDetail]);
+    },
+    [lesson?.isCompleted, id, currentTime, loadLessonDetail],
+  );
 
   // ---------------------------------------------------------------------------
-  // expo-video player — source + initial position set in the setup callback
-  // (allowed by the immutability rule because it runs inside the hook)
+  // expo-video player (null source simply idles)
   // ---------------------------------------------------------------------------
   const player = useVideoPlayer(directVideoUri, (p) => {
     p.loop = false;
+    // without this interval expo-video never fires "timeUpdate"
+    (p as any).timeUpdateEventInterval = 1;
     if (lesson?.lastPosition && lesson.lastPosition > 0) {
       p.currentTime = lesson.lastPosition;
     }
@@ -269,6 +305,7 @@ export default function LessonDetailScreen() {
         setVideoReady(true);
         setVideoError(false);
       } else if (payload.status === "error") {
+        console.warn("[LESSON VIDEO] failed:", directVideoUri);
         setVideoError(true);
       }
     });
@@ -282,7 +319,7 @@ export default function LessonDetailScreen() {
       statusSub.remove();
       endSub.remove();
     };
-  }, [player, isDirectVideo, lesson?.isCompleted, handleComplete]);
+  }, [player, isDirectVideo, directVideoUri, lesson?.isCompleted, handleComplete]);
 
   // ---------------------------------------------------------------------------
   // YouTube handlers
@@ -371,12 +408,12 @@ export default function LessonDetailScreen() {
     }
   }, [newComment, id, loadLessonDetail]);
 
-  const handleDownload = useCallback((attachment: Attachment) => {
-    if (attachment.url) {
-      Linking.openURL(attachment.url).catch(() => {
-        Alert.alert("خطا", "قادر به باز کردن فایل نیستید");
-      });
-    }
+  const openLink = useCallback((url?: string | null) => {
+    const full = resolveMediaUrl(url);
+    if (!full) return;
+    Linking.openURL(full).catch(() => {
+      Alert.alert("خطا", "قادر به باز کردن فایل نیستید");
+    });
   }, []);
 
   const formatTime = (seconds: number): string => {
@@ -421,72 +458,200 @@ export default function LessonDetailScreen() {
     );
   }
 
+  const attachments = lesson.attachments || [];
+  const comments = lesson.comments || [];
+  const quizzes = lesson.quizzes || [];
+  const extraCount =
+    (lesson.homework?.length || 0) + (lesson.exams?.length || 0);
+
+  // The picture used as the main media (when there is no playable video)
+  const renderPictureAsMedia = () => (
+    <TouchableOpacity
+      activeOpacity={0.9}
+      style={styles.mediaFill}
+      onPress={() => setPreviewOpen(true)}
+    >
+      <Image
+        source={{ uri: thumbUrl }}
+        style={styles.coverImage}
+        resizeMode="cover"
+        onError={onImageError}
+      />
+      <View style={styles.zoomBadge}>
+        <Ionicons name="expand" size={16} color="#fff" />
+      </View>
+    </TouchableOpacity>
+  );
+
+  const renderMedia = () => {
+    // 1) YouTube
+    if (isYouTube && youtubeId) {
+      return (
+        <View style={styles.videoWrapper}>
+          {!userStartedVideo && (
+            <TouchableOpacity
+              style={styles.playOverlay}
+              activeOpacity={0.9}
+              onPress={() => setUserStartedVideo(true)}
+            >
+              <View style={styles.playButtonContainer}>
+                <Ionicons name="play-circle" size={70} color="#fff" />
+              </View>
+              <Text style={styles.playText}>برای پخش ویدیو کلیک کنید</Text>
+            </TouchableOpacity>
+          )}
+          <YoutubePlayer
+            height={width * 0.56}
+            play={userStartedVideo}
+            videoId={youtubeId}
+            onChangeState={onYouTubeStateChange}
+            onProgress={onYouTubeProgress}
+            initialPlayerParams={{
+              controls: true,
+              modestbranding: true,
+              rel: false,
+              showinfo: true,
+              cc_load_policy: 0,
+              iv_load_policy: 3,
+              origin: "https://www.youtube.com",
+            }}
+            webViewProps={{
+              injectedJavaScript: `
+                document.body.style.backgroundColor = '#000';
+                true;
+              `,
+            }}
+            ref={youtubePlayerRef}
+          />
+        </View>
+      );
+    }
+
+    // 2) Direct video that works
+    if (isDirectVideo && !videoError) {
+      return (
+        <VideoView
+          style={styles.video}
+          player={player}
+          nativeControls
+          contentFit="contain"
+          fullscreenOptions={{ enable: true }}
+          allowsPictureInPicture
+        />
+      );
+    }
+
+    // 3) Direct video that failed → message + open in browser
+    if (isDirectVideo && videoError && directVideoUri) {
+      return (
+        <View style={styles.mediaFill}>
+          {hasPicture && (
+            <Image
+              source={{ uri: thumbUrl }}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+              onError={onImageError}
+            />
+          )}
+          <View
+            style={[
+              styles.coverOverlay,
+              { backgroundColor: hasPicture ? "rgba(0,0,0,0.6)" : "#000" },
+            ]}
+          >
+            <Ionicons name="alert-circle" size={40} color="#fff" />
+            <Text style={styles.overlayText}>ویدیو بارگذاری نشد</Text>
+            {__DEV__ && (
+              <Text style={styles.debugText} selectable numberOfLines={3}>
+                {directVideoUri}
+              </Text>
+            )}
+            <TouchableOpacity
+              style={styles.overlayButton}
+              onPress={() => openLink(directVideoUri)}
+            >
+              <Ionicons name="open-outline" size={18} color="#fff" />
+              <Text style={styles.overlayButtonText}>پخش در مرورگر</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      );
+    }
+
+    // 4) Other video link → open in browser (picture as background if any)
+    if (isExternal && externalUrl) {
+      return (
+        <View style={styles.mediaFill}>
+          {hasPicture && (
+            <Image
+              source={{ uri: thumbUrl }}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+              onError={onImageError}
+            />
+          )}
+          <View
+            style={[
+              styles.coverOverlay,
+              { backgroundColor: hasPicture ? "rgba(0,0,0,0.45)" : "#000" },
+            ]}
+          >
+            <Ionicons name="videocam" size={44} color="#fff" />
+            <Text style={styles.overlayText} numberOfLines={2}>
+              {externalUrl}
+            </Text>
+            <TouchableOpacity
+              style={styles.overlayButton}
+              onPress={() => openLink(externalUrl)}
+            >
+              <Ionicons name="open-outline" size={18} color="#fff" />
+              <Text style={styles.overlayButtonText}>پخش در مرورگر</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      );
+    }
+
+    // 5) No video → show the lesson picture instead
+    if (hasPicture) return renderPictureAsMedia();
+
+    // 6) Neither (or the picture could not load)
+    return (
+      <View style={[styles.mediaFill, styles.noVideoContainer]}>
+        <Ionicons
+          name={thumbUrl ? "image-outline" : "book-outline"}
+          size={48}
+          color={Colors.textSecondary}
+        />
+        <Text style={styles.noVideoText}>
+          {thumbUrl
+            ? "تصویر درس بارگذاری نشد"
+            : "برای این درس ویدیو یا تصویری ثبت نشده است"}
+        </Text>
+        {__DEV__ && !!thumbUrl && (
+          <Text style={styles.debugTextDark} selectable numberOfLines={3}>
+            {thumbUrl}
+          </Text>
+        )}
+        {!!thumbUrl && (
+          <TouchableOpacity
+            style={[styles.overlayButton, { backgroundColor: Colors.primary }]}
+            onPress={() => setFailedImage(null)}
+          >
+            <Ionicons name="refresh" size={18} color="#fff" />
+            <Text style={styles.overlayButtonText}>تلاش مجدد</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
+
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Video Player */}
+        {/* Media: video, or the lesson picture */}
         <View style={styles.videoContainer}>
-          {isYouTube && videoSource && "videoId" in videoSource ? (
-            <View style={styles.videoWrapper}>
-              {!userStartedVideo && (
-                <TouchableOpacity
-                  style={styles.playOverlay}
-                  activeOpacity={0.9}
-                  onPress={() => setUserStartedVideo(true)}
-                >
-                  <View style={styles.playButtonContainer}>
-                    <Ionicons name="play-circle" size={70} color="#fff" />
-                  </View>
-                  <Text style={styles.playText}>برای پخش ویدیو کلیک کنید</Text>
-                </TouchableOpacity>
-              )}
-              <YoutubePlayer
-                height={width * 0.56}
-                play={userStartedVideo}
-                videoId={videoSource.videoId}
-                onChangeState={onYouTubeStateChange}
-                onProgress={onYouTubeProgress}
-                initialPlayerParams={{
-                  controls: true,
-                  modestbranding: true,
-                  rel: false,
-                  showinfo: true,
-                  cc_load_policy: 0,
-                  iv_load_policy: 3,
-                  origin: "https://www.youtube.com",
-                }}
-                webViewProps={{
-                  injectedJavaScript: `
-                    document.body.style.backgroundColor = '#000';
-                    true;
-                  `,
-                }}
-                ref={youtubePlayerRef}
-              />
-            </View>
-          ) : isDirectVideo && !videoError ? (
-            <VideoView
-              style={styles.video}
-              player={player}
-              nativeControls
-              contentFit="contain"
-              fullscreenOptions={{ enable: true }}
-              allowsPictureInPicture
-            />
-          ) : (
-            <View style={[styles.videoContainer, styles.noVideoContainer]}>
-              <Ionicons
-                name="videocam-off"
-                size={48}
-                color={Colors.textSecondary}
-              />
-              <Text style={styles.noVideoText}>
-                {videoError
-                  ? "خطا در بارگذاری ویدیو"
-                  : "ویدیویی برای این درس وجود ندارد"}
-              </Text>
-            </View>
-          )}
+          {renderMedia()}
 
           {/* Custom Progress Bar - direct video only */}
           {isDirectVideo && !videoError && (
@@ -581,9 +746,8 @@ export default function LessonDetailScreen() {
                   ]}
                 >
                   {tab === "overview" && "محتوا"}
-                  {tab === "resources" &&
-                    `منابع (${lesson.attachments.length})`}
-                  {tab === "comments" && `نظرات (${lesson.comments.length})`}
+                  {tab === "resources" && `منابع (${attachments.length})`}
+                  {tab === "comments" && `نظرات (${comments.length})`}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -592,14 +756,61 @@ export default function LessonDetailScreen() {
           <View style={styles.tabContent}>
             {activeTab === "overview" && (
               <View>
+                {/* Picture inside the tab when a video already occupies the top */}
+                {hasPicture && videoSource && (
+                  <View style={styles.pictureCard}>
+                    <Text style={styles.sectionTitle}>تصویر درس</Text>
+                    <TouchableOpacity
+                      activeOpacity={0.9}
+                      onPress={() => setPreviewOpen(true)}
+                    >
+                      <Image
+                        source={{ uri: thumbUrl }}
+                        style={styles.pictureInline}
+                        resizeMode="cover"
+                        onError={onImageError}
+                      />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
                 <Text style={styles.description}>
                   {lesson.description || "توضیحاتی برای این درس ثبت نشده است."}
                 </Text>
 
-                {lesson.quizzes && lesson.quizzes.length > 0 && (
+                {/* Homework + exams live in the new lesson screen */}
+                {extraCount > 0 && (
+                  <TouchableOpacity
+                    style={styles.bridgeCard}
+                    onPress={() =>
+                      router.push(`/(student)/lessons/${lesson.id}` as any)
+                    }
+                  >
+                    <Ionicons
+                      name="clipboard"
+                      size={26}
+                      color={Colors.primary}
+                    />
+                    <View style={styles.quizInfo}>
+                      <Text style={styles.quizTitle}>
+                        کارخانگی و آزمون‌ها ({extraCount})
+                      </Text>
+                      <Text style={styles.quizQuestion}>
+                        ارسال کارخانگی و شرکت در آزمون این درس
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name="chevron-back"
+                      size={20}
+                      color={Colors.textSecondary}
+                    />
+                  </TouchableOpacity>
+                )}
+
+                {quizzes.length > 0 && (
                   <View style={styles.quizzesSection}>
                     <Text style={styles.sectionTitle}>📝 آزمون‌های درس</Text>
-                    {lesson.quizzes.map((quiz, index) => (
+                    {quizzes.map((quiz, index) => (
                       <TouchableOpacity
                         key={quiz.id}
                         style={styles.quizCard}
@@ -637,7 +848,7 @@ export default function LessonDetailScreen() {
 
             {activeTab === "resources" && (
               <View>
-                {!lesson.attachments.length ? (
+                {!attachments.length ? (
                   <View style={styles.emptyState}>
                     <Ionicons
                       name="folder-open"
@@ -649,11 +860,11 @@ export default function LessonDetailScreen() {
                     </Text>
                   </View>
                 ) : (
-                  lesson.attachments.map((attachment) => (
+                  attachments.map((attachment) => (
                     <TouchableOpacity
                       key={attachment.id}
                       style={styles.attachmentCard}
-                      onPress={() => handleDownload(attachment)}
+                      onPress={() => openLink(attachment.url)}
                     >
                       <View style={styles.attachmentIcon}>
                         <Ionicons
@@ -707,7 +918,7 @@ export default function LessonDetailScreen() {
                   </TouchableOpacity>
                 </View>
 
-                {!lesson.comments.length ? (
+                {!comments.length ? (
                   <View style={styles.emptyState}>
                     <Ionicons
                       name="chatbubbles-outline"
@@ -719,42 +930,71 @@ export default function LessonDetailScreen() {
                     </Text>
                   </View>
                 ) : (
-                  lesson.comments.map((comment) => (
-                    <View key={comment.id} style={styles.commentCard}>
-                      <View style={styles.commentAvatar}>
-                        {comment.user.profileImage ? (
-                          <Image
-                            source={{ uri: comment.user.profileImage }}
-                            style={styles.avatarImage}
-                          />
-                        ) : (
-                          <Ionicons
-                            name="person-circle"
-                            size={40}
-                            color={Colors.textSecondary}
-                          />
-                        )}
-                      </View>
-                      <View style={styles.commentContent}>
-                        <Text style={styles.commentAuthor}>
-                          {comment.user.fullName}
-                        </Text>
-                        <Text style={styles.commentText}>
-                          {comment.content}
-                        </Text>
-                        <Text style={styles.commentDate}>
-                          {new Date(comment.createdAt).toLocaleDateString(
-                            "fa-IR",
+                  comments.map((comment) => {
+                    // server may send `user` or `User`
+                    const author =
+                      (comment as any).user ?? (comment as any).User ?? null;
+                    return (
+                      <View key={comment.id} style={styles.commentCard}>
+                        <View style={styles.commentAvatar}>
+                          {author?.profileImage ? (
+                            <Image
+                              source={{
+                                uri: resolveMediaUrl(author.profileImage),
+                              }}
+                              style={styles.avatarImage}
+                            />
+                          ) : (
+                            <Ionicons
+                              name="person-circle"
+                              size={40}
+                              color={Colors.textSecondary}
+                            />
                           )}
-                        </Text>
+                        </View>
+                        <View style={styles.commentContent}>
+                          <Text style={styles.commentAuthor}>
+                            {author?.fullName || "کاربر"}
+                          </Text>
+                          <Text style={styles.commentText}>
+                            {comment.content}
+                          </Text>
+                          <Text style={styles.commentDate}>
+                            {new Date(comment.createdAt).toLocaleDateString(
+                              "fa-IR",
+                            )}
+                          </Text>
+                        </View>
                       </View>
-                    </View>
-                  ))
+                    );
+                  })
                 )}
               </View>
             )}
           </View>
         </View>
+
+        {/* Mark complete — a lesson without video can only be completed here */}
+        {!lesson.isCompleted && (
+          <View style={styles.completeWrap}>
+            <TouchableOpacity
+              style={[styles.completeButton, completing && { opacity: 0.6 }]}
+              onPress={() => handleComplete(true)}
+              disabled={completing}
+            >
+              {completing ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-done" size={20} color="#fff" />
+                  <Text style={styles.completeButtonText}>
+                    علامت‌گذاری به عنوان تکمیل شده
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Navigation Buttons */}
         <View style={styles.navigationContainer}>
@@ -782,6 +1022,29 @@ export default function LessonDetailScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* Full-screen picture preview */}
+      <Modal
+        visible={previewOpen && hasPicture}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewOpen(false)}
+      >
+        <View style={styles.previewOverlay}>
+          <TouchableOpacity
+            style={styles.previewClose}
+            onPress={() => setPreviewOpen(false)}
+          >
+            <Ionicons name="close" size={28} color="#fff" />
+          </TouchableOpacity>
+          <Image
+            source={{ uri: thumbUrl }}
+            style={styles.previewImage}
+            resizeMode="contain"
+            onError={onImageError}
+          />
+        </View>
+      </Modal>
 
       {/* Quiz Modal */}
       <Modal visible={showQuizModal} animationType="slide" transparent={true}>
@@ -884,13 +1147,61 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   backButtonText: { color: "#fff", fontSize: 16, fontWeight: "bold" },
+
+  // media area
   videoContainer: {
     width: "100%",
     height: width * 0.56,
     backgroundColor: "#000",
   },
+  mediaFill: { flex: 1 },
   videoWrapper: { flex: 1, position: "relative" },
   video: { flex: 1, width: "100%", height: "100%" },
+  coverImage: { width: "100%", height: "100%" },
+  coverOverlay: {
+    ...StyleSheet.absoluteFill,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+  },
+  zoomBadge: {
+    position: "absolute",
+    bottom: 10,
+    right: 10,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    borderRadius: 14,
+    padding: 6,
+  },
+  overlayText: {
+    color: "#fff",
+    fontSize: 13,
+    marginTop: 10,
+    textAlign: "center",
+    opacity: 0.9,
+  },
+  overlayButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 10,
+    marginTop: 14,
+  },
+  overlayButtonText: { color: "#fff", fontSize: 14, fontWeight: "600" },
+  debugText: {
+    color: "#ffd479",
+    fontSize: 10,
+    marginTop: 6,
+    textAlign: "center",
+  },
+  debugTextDark: {
+    color: Colors.textSecondary,
+    fontSize: 10,
+    marginTop: 6,
+    textAlign: "center",
+  },
   playOverlay: {
     position: "absolute",
     top: 0,
@@ -933,16 +1244,69 @@ const styles = StyleSheet.create({
   },
   timeText: { fontSize: 11, color: "#fff" },
   noVideoContainer: {
-    flex: 1,
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: Colors.card,
+    padding: 16,
   },
   noVideoText: {
     marginTop: 12,
     fontSize: 14,
     color: Colors.textSecondary,
+    textAlign: "center",
   },
+
+  // picture inside the "overview" tab + full-screen preview
+  pictureCard: { marginBottom: 18 },
+  pictureInline: {
+    width: "100%",
+    height: 200,
+    borderRadius: 12,
+    backgroundColor: Colors.border,
+  },
+  previewOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.92)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  previewClose: {
+    position: "absolute",
+    top: 50,
+    right: 20,
+    zIndex: 5,
+    backgroundColor: "rgba(255,255,255,0.15)",
+    borderRadius: 20,
+    padding: 6,
+  },
+  previewImage: { width: "100%", height: "80%" },
+
+  // link to homework / exams screen
+  bridgeCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: Colors.card,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    gap: 12,
+    marginBottom: 16,
+  },
+
+  // mark complete
+  completeWrap: { paddingHorizontal: 16, paddingTop: 4 },
+  completeButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: Colors.primary,
+    paddingVertical: 13,
+    borderRadius: 10,
+  },
+  completeButtonText: { color: "#fff", fontSize: 14, fontWeight: "bold" },
+
   infoContainer: { padding: 16 },
   lessonTitle: {
     fontSize: 20,

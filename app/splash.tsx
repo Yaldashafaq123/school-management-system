@@ -212,7 +212,7 @@ export default function SplashScreen() {
         </View>
 
         <Text style={styles.footerText}>
-          نسخه 9.0.1 • ساخته شده برای مکتب اسرا
+          نسخه 9.0.2 • ساخته شده برای مکتب اسرا
         </Text>
       </SafeAreaView>
     );

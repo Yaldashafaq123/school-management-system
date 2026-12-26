@@ -1,5 +1,6 @@
 // app/(student)/lesson/[id].tsx — student lesson viewer
-// Shows the lesson PICTURE and/or VIDEO (both optional), resources, comments and quizzes.
+// Shows the lesson PICTURE and/or VIDEO (both optional), resources, comments,
+// quizzes, AND homework + exams for this lesson.
 import { Colors } from "@/constants/Colors";
 import { studentApi } from "@/src/config/studentApi";
 import { resolveMediaUrl } from "@/src/config/studentCoursesApi";
@@ -38,10 +39,8 @@ interface Comment {
   id: number;
   content: string;
   createdAt: string;
-  user?: {
-    fullName: string;
-    profileImage?: string;
-  };
+  user?: { fullName: string; profileImage?: string };
+  User?: { fullName: string; profileImage?: string };
 }
 
 interface Quiz {
@@ -52,15 +51,55 @@ interface Quiz {
   explanation?: string;
 }
 
+interface HomeworkSubmission {
+  id: number;
+  submittedAt: string;
+  submittedAtFormatted?: string;
+  grade: number | null;
+  feedback: string | null;
+  status: string;
+  fileUrl: string | null;
+  fileType: string | null;
+  content: string | null;
+}
+
+interface Homework {
+  id: number;
+  title: string;
+  description?: string | null;
+  instructions?: string | null;
+  dueDate: string;
+  dueDateFormatted?: string;
+  maxGrade: number;
+  status: string;
+  isOverdue: boolean;
+  submission: HomeworkSubmission | null;
+}
+
+interface ExamAttempt {
+  id: number;
+  title: string;
+  description?: string | null;
+  duration: number;
+  totalMarks: number;
+  questionCount: number;
+  isAttempted: boolean;
+  attemptStatus: string | null;
+  submittedAt?: string | null;
+  grade?: number | null;
+  canStart: boolean;
+  canViewResult: boolean;
+}
+
 interface LessonDetail {
   id: number;
   title: string;
   description?: string | null;
-  videoUrl?: string | null; // OPTIONAL
-  duration: string;
+  videoUrl?: string | null;
+  duration: string | number;
   order: number;
   isFree: boolean;
-  thumbnail?: string | null; // OPTIONAL lesson picture
+  thumbnail?: string | null;
   courseId: number;
   courseTitle: string;
   teacherName: string;
@@ -68,8 +107,8 @@ interface LessonDetail {
   attachments: Attachment[];
   comments: Comment[];
   quizzes: Quiz[];
-  homework?: unknown[];
-  exams?: unknown[];
+  homework: Homework[];
+  exams: ExamAttempt[];
   isCompleted: boolean;
   lastPosition: number;
   prevLesson?: { id: number; title: string };
@@ -88,6 +127,8 @@ type VideoSource =
   | { type: "video"; uri: string }
   | { type: "external"; url: string };
 
+type TabKey = "overview" | "resources" | "homework" | "exams" | "comments";
+
 export default function LessonDetailScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
@@ -105,9 +146,7 @@ export default function LessonDetailScreen() {
   const [newComment, setNewComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [completing, setCompleting] = useState(false);
-  const [activeTab, setActiveTab] = useState<
-    "overview" | "resources" | "comments"
-  >("overview");
+  const [activeTab, setActiveTab] = useState<TabKey>("overview");
   const [videoError, setVideoError] = useState(false);
   const [userStartedVideo, setUserStartedVideo] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
@@ -122,7 +161,7 @@ export default function LessonDetailScreen() {
   const isSeeking = useRef(false);
 
   // ---------------------------------------------------------------------------
-  // Video source resolution (video is OPTIONAL)
+  // Video source resolution
   // ---------------------------------------------------------------------------
   const extractYouTubeId = (url: string): string | null => {
     if (!url) return null;
@@ -144,7 +183,7 @@ export default function LessonDetailScreen() {
       const videoId = extractYouTubeId(url);
       if (videoId) return { type: "youtube", videoId };
     }
-    const full = resolveMediaUrl(url); // makes /uploads/x.mp4 a full link
+    const full = resolveMediaUrl(url);
     if (!full) return null;
     if (/\.(mp4|mov|m4v|webm|m3u8)(\?.*)?$/i.test(full)) {
       return { type: "video", uri: full };
@@ -156,12 +195,13 @@ export default function LessonDetailScreen() {
   const isYouTube = videoSource?.type === "youtube";
   const isDirectVideo = videoSource?.type === "video";
   const isExternal = videoSource?.type === "external";
-  const youtubeId = videoSource?.type === "youtube" ? videoSource.videoId : null;
+  const youtubeId =
+    videoSource?.type === "youtube" ? videoSource.videoId : null;
   const directVideoUri = videoSource?.type === "video" ? videoSource.uri : null;
   const externalUrl = videoSource?.type === "external" ? videoSource.url : null;
 
   // ---------------------------------------------------------------------------
-  // Lesson picture (OPTIONAL)
+  // Lesson picture
   // ---------------------------------------------------------------------------
   const thumbUrl = resolveMediaUrl(lesson?.thumbnail);
   const hasPicture = !!thumbUrl && failedImage !== thumbUrl;
@@ -172,7 +212,7 @@ export default function LessonDetailScreen() {
   };
 
   // ---------------------------------------------------------------------------
-  // Load lesson detail (declared FIRST so everything else can reference it)
+  // Load lesson detail
   // ---------------------------------------------------------------------------
   const loadLessonDetail = useCallback(async () => {
     try {
@@ -181,7 +221,14 @@ export default function LessonDetailScreen() {
         Number(id),
       )) as ApiResponse<LessonDetail>;
       if (response.success && response.data) {
-        setLesson(response.data);
+        setLesson({
+          ...response.data,
+          homework: response.data.homework || [],
+          exams: response.data.exams || [],
+          attachments: response.data.attachments || [],
+          comments: response.data.comments || [],
+          quizzes: response.data.quizzes || [],
+        });
         setCurrentTime(response.data.lastPosition || 0);
       } else {
         Alert.alert("خطا", response.message || "درس مورد نظر یافت نشد");
@@ -194,9 +241,6 @@ export default function LessonDetailScreen() {
     }
   }, [id]);
 
-  // ---------------------------------------------------------------------------
-  // Save progress
-  // ---------------------------------------------------------------------------
   const handleSaveProgress = useCallback(
     async (position: number) => {
       try {
@@ -209,10 +253,6 @@ export default function LessonDetailScreen() {
     [id],
   );
 
-  // ---------------------------------------------------------------------------
-  // handleComplete (declared BEFORE effects that call it)
-  // `manual` = the student tapped the button (a lesson without video needs this)
-  // ---------------------------------------------------------------------------
   const handleComplete = useCallback(
     async (manual: boolean = false) => {
       if (lesson?.isCompleted) return;
@@ -226,7 +266,10 @@ export default function LessonDetailScreen() {
           Alert.alert("موفقیت", "درس با موفقیت تکمیل شد!");
           loadLessonDetail();
         } else if (manual) {
-          Alert.alert("خطا", response.message || "مشکلی در ثبت تکمیل درس پیش آمد");
+          Alert.alert(
+            "خطا",
+            response.message || "مشکلی در ثبت تکمیل درس پیش آمد",
+          );
         }
       } catch (err) {
         console.error("Error completing lesson:", err);
@@ -238,30 +281,20 @@ export default function LessonDetailScreen() {
     [lesson?.isCompleted, id, currentTime, loadLessonDetail],
   );
 
-  // ---------------------------------------------------------------------------
-  // expo-video player (null source simply idles)
-  // ---------------------------------------------------------------------------
   const player = useVideoPlayer(directVideoUri, (p) => {
     p.loop = false;
-    // without this interval expo-video never fires "timeUpdate"
     (p as any).timeUpdateEventInterval = 1;
     if (lesson?.lastPosition && lesson.lastPosition > 0) {
       p.currentTime = lesson.lastPosition;
     }
   });
 
-  // ---------------------------------------------------------------------------
-  // Load lesson on mount / id change
-  // ---------------------------------------------------------------------------
   useEffect(() => {
     if (!id) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadLessonDetail();
   }, [id, loadLessonDetail]);
 
-  // ---------------------------------------------------------------------------
-  // Periodic progress save
-  // ---------------------------------------------------------------------------
   useEffect(() => {
     progressSaveInterval.current = setInterval(() => {
       if (
@@ -282,19 +315,13 @@ export default function LessonDetailScreen() {
     };
   }, [currentTime, handleSaveProgress]);
 
-  // ---------------------------------------------------------------------------
-  // expo-video event listeners
-  // ---------------------------------------------------------------------------
   useEffect(() => {
     if (!player || !isDirectVideo) return;
 
     const timeSub = player.addListener("timeUpdate", (payload) => {
-      if (!isSeeking.current) {
-        setCurrentTime(payload.currentTime);
-      }
+      if (!isSeeking.current) setCurrentTime(payload.currentTime);
       const d = player.duration || 0;
       setDuration(d);
-
       if (!lesson?.isCompleted && d > 0 && payload.currentTime / d >= 0.9) {
         handleComplete();
       }
@@ -319,11 +346,14 @@ export default function LessonDetailScreen() {
       statusSub.remove();
       endSub.remove();
     };
-  }, [player, isDirectVideo, directVideoUri, lesson?.isCompleted, handleComplete]);
+  }, [
+    player,
+    isDirectVideo,
+    directVideoUri,
+    lesson?.isCompleted,
+    handleComplete,
+  ]);
 
-  // ---------------------------------------------------------------------------
-  // YouTube handlers
-  // ---------------------------------------------------------------------------
   const onYouTubeStateChange = useCallback(
     (state: string) => {
       if (state === "ended") handleComplete();
@@ -350,9 +380,6 @@ export default function LessonDetailScreen() {
     [lesson?.isCompleted, videoReady, handleComplete],
   );
 
-  // ---------------------------------------------------------------------------
-  // Quiz handlers
-  // ---------------------------------------------------------------------------
   const handleQuizSubmit = useCallback(async () => {
     if (selectedAnswer === null || !currentQuiz) return;
     try {
@@ -383,9 +410,6 @@ export default function LessonDetailScreen() {
     }
   }, [selectedAnswer, currentQuiz, id, loadLessonDetail]);
 
-  // ---------------------------------------------------------------------------
-  // Comment handlers
-  // ---------------------------------------------------------------------------
   const handleAddComment = useCallback(async () => {
     if (!newComment.trim()) return;
     setSubmitting(true);
@@ -428,7 +452,7 @@ export default function LessonDetailScreen() {
   const progressPercentage = duration > 0 ? (currentTime / duration) * 100 : 0;
 
   // ---------------------------------------------------------------------------
-  // Render
+  // Render helpers
   // ---------------------------------------------------------------------------
   if (loading) {
     return (
@@ -461,10 +485,9 @@ export default function LessonDetailScreen() {
   const attachments = lesson.attachments || [];
   const comments = lesson.comments || [];
   const quizzes = lesson.quizzes || [];
-  const extraCount =
-    (lesson.homework?.length || 0) + (lesson.exams?.length || 0);
+  const homework = lesson.homework || [];
+  const exams = lesson.exams || [];
 
-  // The picture used as the main media (when there is no playable video)
   const renderPictureAsMedia = () => (
     <TouchableOpacity
       activeOpacity={0.9}
@@ -484,7 +507,6 @@ export default function LessonDetailScreen() {
   );
 
   const renderMedia = () => {
-    // 1) YouTube
     if (isYouTube && youtubeId) {
       return (
         <View style={styles.videoWrapper}>
@@ -527,7 +549,6 @@ export default function LessonDetailScreen() {
       );
     }
 
-    // 2) Direct video that works
     if (isDirectVideo && !videoError) {
       return (
         <VideoView
@@ -541,7 +562,6 @@ export default function LessonDetailScreen() {
       );
     }
 
-    // 3) Direct video that failed → message + open in browser
     if (isDirectVideo && videoError && directVideoUri) {
       return (
         <View style={styles.mediaFill}>
@@ -578,7 +598,6 @@ export default function LessonDetailScreen() {
       );
     }
 
-    // 4) Other video link → open in browser (picture as background if any)
     if (isExternal && externalUrl) {
       return (
         <View style={styles.mediaFill}>
@@ -612,10 +631,8 @@ export default function LessonDetailScreen() {
       );
     }
 
-    // 5) No video → show the lesson picture instead
     if (hasPicture) return renderPictureAsMedia();
 
-    // 6) Neither (or the picture could not load)
     return (
       <View style={[styles.mediaFill, styles.noVideoContainer]}>
         <Ionicons
@@ -646,14 +663,315 @@ export default function LessonDetailScreen() {
     );
   };
 
+  // ---------------------------------------------------------------------------
+  // Tabs content
+  // ---------------------------------------------------------------------------
+  const renderOverview = () => (
+    <View>
+      {hasPicture && videoSource && (
+        <View style={styles.pictureCard}>
+          <Text style={styles.sectionTitle}>تصویر درس</Text>
+          <TouchableOpacity
+            activeOpacity={0.9}
+            onPress={() => setPreviewOpen(true)}
+          >
+            <Image
+              source={{ uri: thumbUrl }}
+              style={styles.pictureInline}
+              resizeMode="cover"
+              onError={onImageError}
+            />
+          </TouchableOpacity>
+        </View>
+      )}
+
+      <Text style={styles.description}>
+        {lesson.description || "توضیحاتی برای این درس ثبت نشده است."}
+      </Text>
+
+      {quizzes.length > 0 && (
+        <View style={styles.quizzesSection}>
+          <Text style={styles.sectionTitle}>📝 آزمون‌های درس</Text>
+          {quizzes.map((quiz, index) => (
+            <TouchableOpacity
+              key={quiz.id}
+              style={styles.quizCard}
+              onPress={() => {
+                setCurrentQuiz(quiz);
+                setShowQuizModal(true);
+                setSelectedAnswer(null);
+                setQuizResult(null);
+              }}
+            >
+              <Ionicons name="help-circle" size={24} color={Colors.primary} />
+              <View style={styles.quizInfo}>
+                <Text style={styles.quizTitle}>آزمون {index + 1}</Text>
+                <Text style={styles.quizQuestion}>
+                  {quiz.question.substring(0, 50)}...
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textSecondary}
+              />
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
+  const renderResources = () => (
+    <View>
+      {!attachments.length ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="folder-open" size={48} color={Colors.textSecondary} />
+          <Text style={styles.emptyStateText}>
+            هیچ منبعی برای این درس وجود ندارد
+          </Text>
+        </View>
+      ) : (
+        attachments.map((attachment) => (
+          <TouchableOpacity
+            key={attachment.id}
+            style={styles.attachmentCard}
+            onPress={() => openLink(attachment.url)}
+          >
+            <View style={styles.attachmentIcon}>
+              <Ionicons name="document-text" size={24} color={Colors.primary} />
+            </View>
+            <View style={styles.attachmentInfo}>
+              <Text style={styles.attachmentTitle}>{attachment.title}</Text>
+              {attachment.fileSize && (
+                <Text style={styles.attachmentSize}>{attachment.fileSize}</Text>
+              )}
+            </View>
+            <Ionicons
+              name="download-outline"
+              size={20}
+              color={Colors.primary}
+            />
+          </TouchableOpacity>
+        ))
+      )}
+    </View>
+  );
+
+  const renderHomework = () => (
+    <View>
+      {!homework.length ? (
+        <View style={styles.emptyState}>
+          <Ionicons
+            name="document-text-outline"
+            size={48}
+            color={Colors.textSecondary}
+          />
+          <Text style={styles.emptyStateText}>
+            هیچ کارخانگی برای این درس وجود ندارد
+          </Text>
+        </View>
+      ) : (
+        homework.map((hw) => {
+          const submitted = !!hw.submission;
+          const graded = hw.submission?.grade != null;
+          const statusColor = submitted
+            ? graded
+              ? Colors.success
+              : Colors.primary
+            : hw.isOverdue
+              ? Colors.danger
+              : Colors.textSecondary;
+          const statusLabel = submitted
+            ? graded
+              ? "نمره داده شده"
+              : "ارسال شده"
+            : hw.isOverdue
+              ? "مهلت گذشته"
+              : "در انتظار ارسال";
+          return (
+            <TouchableOpacity
+              key={hw.id}
+              style={styles.quizCard}
+              onPress={() =>
+                router.push(`/(student)/lessons/${lesson.id}` as any)
+              }
+            >
+              <Ionicons name="document-text" size={24} color={Colors.primary} />
+              <View style={styles.quizInfo}>
+                <Text style={styles.quizTitle}>{hw.title}</Text>
+                <Text style={styles.quizQuestion} numberOfLines={1}>
+                  {hw.submission
+                    ? `نمره: ${hw.submission.grade ?? "—"} / ${hw.maxGrade}`
+                    : `مهلت: ${hw.dueDateFormatted ?? "—"}`}
+                </Text>
+                <Text
+                  style={[
+                    styles.quizQuestion,
+                    { color: statusColor, marginTop: 2 },
+                  ]}
+                >
+                  {statusLabel}
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textSecondary}
+              />
+            </TouchableOpacity>
+          );
+        })
+      )}
+    </View>
+  );
+
+  const renderExams = () => (
+    <View>
+      {!exams.length ? (
+        <View style={styles.emptyState}>
+          <Ionicons
+            name="clipboard-outline"
+            size={48}
+            color={Colors.textSecondary}
+          />
+          <Text style={styles.emptyStateText}>
+            هیچ آزمونی برای این درس وجود ندارد
+          </Text>
+        </View>
+      ) : (
+        exams.map((ex) => {
+          const statusLabel = ex.isAttempted
+            ? ex.grade != null
+              ? `نمره: ${ex.grade} / ${ex.totalMarks}`
+              : "شرکت کرده (در انتظار نمره)"
+            : ex.canStart
+              ? "آماده شرکت"
+              : "غیرفعال";
+          const statusColor = ex.isAttempted
+            ? ex.grade != null
+              ? Colors.success
+              : Colors.primary
+            : ex.canStart
+              ? Colors.success
+              : Colors.textSecondary;
+          return (
+            <TouchableOpacity
+              key={ex.id}
+              style={styles.quizCard}
+              onPress={() =>
+                router.push(`/(student)/lessons/${lesson.id}` as any)
+              }
+            >
+              <Ionicons name="clipboard" size={24} color={Colors.primary} />
+              <View style={styles.quizInfo}>
+                <Text style={styles.quizTitle}>{ex.title}</Text>
+                <Text style={styles.quizQuestion}>
+                  {ex.questionCount} سؤال • {ex.duration} دقیقه
+                </Text>
+                <Text
+                  style={[
+                    styles.quizQuestion,
+                    { color: statusColor, marginTop: 2 },
+                  ]}
+                >
+                  {statusLabel}
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textSecondary}
+              />
+            </TouchableOpacity>
+          );
+        })
+      )}
+    </View>
+  );
+
+  const renderComments = () => (
+    <View>
+      <View style={styles.addCommentContainer}>
+        <TextInput
+          style={styles.commentInput}
+          placeholder="نظر خود را بنویسید..."
+          placeholderTextColor={Colors.textSecondary}
+          value={newComment}
+          onChangeText={setNewComment}
+          multiline
+          textAlign="right"
+        />
+        <TouchableOpacity
+          style={[
+            styles.submitButton,
+            submitting && styles.submitButtonDisabled,
+          ]}
+          onPress={handleAddComment}
+          disabled={submitting || !newComment.trim()}
+        >
+          <Text style={styles.submitButtonText}>ارسال</Text>
+        </TouchableOpacity>
+      </View>
+
+      {!comments.length ? (
+        <View style={styles.emptyState}>
+          <Ionicons
+            name="chatbubbles-outline"
+            size={48}
+            color={Colors.textSecondary}
+          />
+          <Text style={styles.emptyStateText}>هنوز نظری ثبت نشده است</Text>
+        </View>
+      ) : (
+        comments.map((comment) => {
+          const author = (comment as any).user ?? (comment as any).User ?? null;
+          return (
+            <View key={comment.id} style={styles.commentCard}>
+              <View style={styles.commentAvatar}>
+                {author?.profileImage ? (
+                  <Image
+                    source={{ uri: resolveMediaUrl(author.profileImage) }}
+                    style={styles.avatarImage}
+                  />
+                ) : (
+                  <Ionicons
+                    name="person-circle"
+                    size={40}
+                    color={Colors.textSecondary}
+                  />
+                )}
+              </View>
+              <View style={styles.commentContent}>
+                <Text style={styles.commentAuthor}>
+                  {author?.fullName || "کاربر"}
+                </Text>
+                <Text style={styles.commentText}>{comment.content}</Text>
+                <Text style={styles.commentDate}>
+                  {new Date(comment.createdAt).toLocaleDateString("fa-IR")}
+                </Text>
+              </View>
+            </View>
+          );
+        })
+      )}
+    </View>
+  );
+
+  const tabs: { key: TabKey; label: string }[] = [
+    { key: "overview", label: "محتوا" },
+    { key: "resources", label: `منابع (${attachments.length})` },
+    { key: "homework", label: `کارخانگی (${homework.length})` },
+    { key: "exams", label: `آزمون‌ها (${exams.length})` },
+    { key: "comments", label: `نظرات (${comments.length})` },
+  ];
+
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Media: video, or the lesson picture */}
         <View style={styles.videoContainer}>
           {renderMedia()}
 
-          {/* Custom Progress Bar - direct video only */}
           {isDirectVideo && !videoError && (
             <View style={styles.progressBarContainer}>
               <View style={styles.progressBarBackground}>
@@ -672,7 +990,6 @@ export default function LessonDetailScreen() {
           )}
         </View>
 
-        {/* Lesson Info */}
         <View style={styles.infoContainer}>
           <Text style={styles.lessonTitle}>{lesson.title}</Text>
 
@@ -732,249 +1049,40 @@ export default function LessonDetailScreen() {
             </View>
           </View>
 
-          <View style={styles.tabsContainer}>
-            {(["overview", "resources", "comments"] as const).map((tab) => (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.tabsScroll}
+            contentContainerStyle={styles.tabsContainer}
+          >
+            {tabs.map((tab) => (
               <TouchableOpacity
-                key={tab}
-                style={[styles.tab, activeTab === tab && styles.activeTab]}
-                onPress={() => setActiveTab(tab)}
+                key={tab.key}
+                style={[styles.tab, activeTab === tab.key && styles.activeTab]}
+                onPress={() => setActiveTab(tab.key)}
               >
                 <Text
                   style={[
                     styles.tabText,
-                    activeTab === tab && styles.activeTabText,
+                    activeTab === tab.key && styles.activeTabText,
                   ]}
+                  numberOfLines={1}
                 >
-                  {tab === "overview" && "محتوا"}
-                  {tab === "resources" && `منابع (${attachments.length})`}
-                  {tab === "comments" && `نظرات (${comments.length})`}
+                  {tab.label}
                 </Text>
               </TouchableOpacity>
             ))}
-          </View>
+          </ScrollView>
 
           <View style={styles.tabContent}>
-            {activeTab === "overview" && (
-              <View>
-                {/* Picture inside the tab when a video already occupies the top */}
-                {hasPicture && videoSource && (
-                  <View style={styles.pictureCard}>
-                    <Text style={styles.sectionTitle}>تصویر درس</Text>
-                    <TouchableOpacity
-                      activeOpacity={0.9}
-                      onPress={() => setPreviewOpen(true)}
-                    >
-                      <Image
-                        source={{ uri: thumbUrl }}
-                        style={styles.pictureInline}
-                        resizeMode="cover"
-                        onError={onImageError}
-                      />
-                    </TouchableOpacity>
-                  </View>
-                )}
-
-                <Text style={styles.description}>
-                  {lesson.description || "توضیحاتی برای این درس ثبت نشده است."}
-                </Text>
-
-                {/* Homework + exams live in the new lesson screen */}
-                {extraCount > 0 && (
-                  <TouchableOpacity
-                    style={styles.bridgeCard}
-                    onPress={() =>
-                      router.push(`/(student)/lessons/${lesson.id}` as any)
-                    }
-                  >
-                    <Ionicons
-                      name="clipboard"
-                      size={26}
-                      color={Colors.primary}
-                    />
-                    <View style={styles.quizInfo}>
-                      <Text style={styles.quizTitle}>
-                        کارخانگی و آزمون‌ها ({extraCount})
-                      </Text>
-                      <Text style={styles.quizQuestion}>
-                        ارسال کارخانگی و شرکت در آزمون این درس
-                      </Text>
-                    </View>
-                    <Ionicons
-                      name="chevron-back"
-                      size={20}
-                      color={Colors.textSecondary}
-                    />
-                  </TouchableOpacity>
-                )}
-
-                {quizzes.length > 0 && (
-                  <View style={styles.quizzesSection}>
-                    <Text style={styles.sectionTitle}>📝 آزمون‌های درس</Text>
-                    {quizzes.map((quiz, index) => (
-                      <TouchableOpacity
-                        key={quiz.id}
-                        style={styles.quizCard}
-                        onPress={() => {
-                          setCurrentQuiz(quiz);
-                          setShowQuizModal(true);
-                          setSelectedAnswer(null);
-                          setQuizResult(null);
-                        }}
-                      >
-                        <Ionicons
-                          name="help-circle"
-                          size={24}
-                          color={Colors.primary}
-                        />
-                        <View style={styles.quizInfo}>
-                          <Text style={styles.quizTitle}>
-                            آزمون {index + 1}
-                          </Text>
-                          <Text style={styles.quizQuestion}>
-                            {quiz.question.substring(0, 50)}...
-                          </Text>
-                        </View>
-                        <Ionicons
-                          name="chevron-forward"
-                          size={20}
-                          color={Colors.textSecondary}
-                        />
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-              </View>
-            )}
-
-            {activeTab === "resources" && (
-              <View>
-                {!attachments.length ? (
-                  <View style={styles.emptyState}>
-                    <Ionicons
-                      name="folder-open"
-                      size={48}
-                      color={Colors.textSecondary}
-                    />
-                    <Text style={styles.emptyStateText}>
-                      هیچ منبعی برای این درس وجود ندارد
-                    </Text>
-                  </View>
-                ) : (
-                  attachments.map((attachment) => (
-                    <TouchableOpacity
-                      key={attachment.id}
-                      style={styles.attachmentCard}
-                      onPress={() => openLink(attachment.url)}
-                    >
-                      <View style={styles.attachmentIcon}>
-                        <Ionicons
-                          name="document-text"
-                          size={24}
-                          color={Colors.primary}
-                        />
-                      </View>
-                      <View style={styles.attachmentInfo}>
-                        <Text style={styles.attachmentTitle}>
-                          {attachment.title}
-                        </Text>
-                        {attachment.fileSize && (
-                          <Text style={styles.attachmentSize}>
-                            {attachment.fileSize}
-                          </Text>
-                        )}
-                      </View>
-                      <Ionicons
-                        name="download-outline"
-                        size={20}
-                        color={Colors.primary}
-                      />
-                    </TouchableOpacity>
-                  ))
-                )}
-              </View>
-            )}
-
-            {activeTab === "comments" && (
-              <View>
-                <View style={styles.addCommentContainer}>
-                  <TextInput
-                    style={styles.commentInput}
-                    placeholder="نظر خود را بنویسید..."
-                    placeholderTextColor={Colors.textSecondary}
-                    value={newComment}
-                    onChangeText={setNewComment}
-                    multiline
-                    textAlign="right"
-                  />
-                  <TouchableOpacity
-                    style={[
-                      styles.submitButton,
-                      submitting && styles.submitButtonDisabled,
-                    ]}
-                    onPress={handleAddComment}
-                    disabled={submitting || !newComment.trim()}
-                  >
-                    <Text style={styles.submitButtonText}>ارسال</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {!comments.length ? (
-                  <View style={styles.emptyState}>
-                    <Ionicons
-                      name="chatbubbles-outline"
-                      size={48}
-                      color={Colors.textSecondary}
-                    />
-                    <Text style={styles.emptyStateText}>
-                      هنوز نظری ثبت نشده است
-                    </Text>
-                  </View>
-                ) : (
-                  comments.map((comment) => {
-                    // server may send `user` or `User`
-                    const author =
-                      (comment as any).user ?? (comment as any).User ?? null;
-                    return (
-                      <View key={comment.id} style={styles.commentCard}>
-                        <View style={styles.commentAvatar}>
-                          {author?.profileImage ? (
-                            <Image
-                              source={{
-                                uri: resolveMediaUrl(author.profileImage),
-                              }}
-                              style={styles.avatarImage}
-                            />
-                          ) : (
-                            <Ionicons
-                              name="person-circle"
-                              size={40}
-                              color={Colors.textSecondary}
-                            />
-                          )}
-                        </View>
-                        <View style={styles.commentContent}>
-                          <Text style={styles.commentAuthor}>
-                            {author?.fullName || "کاربر"}
-                          </Text>
-                          <Text style={styles.commentText}>
-                            {comment.content}
-                          </Text>
-                          <Text style={styles.commentDate}>
-                            {new Date(comment.createdAt).toLocaleDateString(
-                              "fa-IR",
-                            )}
-                          </Text>
-                        </View>
-                      </View>
-                    );
-                  })
-                )}
-              </View>
-            )}
+            {activeTab === "overview" && renderOverview()}
+            {activeTab === "resources" && renderResources()}
+            {activeTab === "homework" && renderHomework()}
+            {activeTab === "exams" && renderExams()}
+            {activeTab === "comments" && renderComments()}
           </View>
         </View>
 
-        {/* Mark complete — a lesson without video can only be completed here */}
         {!lesson.isCompleted && (
           <View style={styles.completeWrap}>
             <TouchableOpacity
@@ -996,7 +1104,6 @@ export default function LessonDetailScreen() {
           </View>
         )}
 
-        {/* Navigation Buttons */}
         <View style={styles.navigationContainer}>
           {lesson.prevLesson && (
             <TouchableOpacity
@@ -1023,7 +1130,6 @@ export default function LessonDetailScreen() {
         </View>
       </ScrollView>
 
-      {/* Full-screen picture preview */}
       <Modal
         visible={previewOpen && hasPicture}
         transparent
@@ -1046,7 +1152,6 @@ export default function LessonDetailScreen() {
         </View>
       </Modal>
 
-      {/* Quiz Modal */}
       <Modal visible={showQuizModal} animationType="slide" transparent={true}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
@@ -1148,7 +1253,7 @@ const styles = StyleSheet.create({
   },
   backButtonText: { color: "#fff", fontSize: 16, fontWeight: "bold" },
 
-  // media area
+  // media
   videoContainer: {
     width: "100%",
     height: width * 0.56,
@@ -1256,7 +1361,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
 
-  // picture inside the "overview" tab + full-screen preview
+  // picture
   pictureCard: { marginBottom: 18 },
   pictureInline: {
     width: "100%",
@@ -1281,20 +1386,7 @@ const styles = StyleSheet.create({
   },
   previewImage: { width: "100%", height: "80%" },
 
-  // link to homework / exams screen
-  bridgeCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: Colors.card,
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: Colors.primary,
-    gap: 12,
-    marginBottom: 16,
-  },
-
-  // mark complete
+  // complete
   completeWrap: { paddingHorizontal: 16, paddingTop: 4 },
   completeButton: {
     flexDirection: "row",
@@ -1363,18 +1455,28 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primary,
     borderRadius: 3,
   },
+
+  // tabs (horizontal scroll because 5 tabs)
+  tabsScroll: { marginBottom: 16 },
   tabsContainer: {
     flexDirection: "row",
     backgroundColor: Colors.card,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: Colors.border,
-    marginBottom: 16,
+    padding: 4,
+    gap: 4,
   },
-  tab: { flex: 1, paddingVertical: 12, alignItems: "center" },
-  activeTab: { backgroundColor: Colors.primary, borderRadius: 8 },
-  tabText: { fontSize: 14, color: Colors.text },
-  activeTabText: { color: "#fff" },
+  tab: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    alignItems: "center",
+    borderRadius: 6,
+  },
+  activeTab: { backgroundColor: Colors.primary },
+  tabText: { fontSize: 13, color: Colors.text },
+  activeTabText: { color: "#fff", fontWeight: "600" },
+
   tabContent: { minHeight: 200 },
   description: {
     fontSize: 14,
@@ -1413,6 +1515,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
     fontSize: 14,
     color: Colors.textSecondary,
+    textAlign: "center",
   },
   attachmentCard: {
     flexDirection: "row",
@@ -1501,6 +1604,8 @@ const styles = StyleSheet.create({
   },
   navButtonText: { fontSize: 14, fontWeight: "500", color: Colors.text },
   navButtonTextPrimary: { fontSize: 14, fontWeight: "500", color: "#fff" },
+
+  // quiz modal
   modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.5)",

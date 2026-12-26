@@ -2,6 +2,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { apiRequest } from "./api";
 
+// ═══════════════════════════════════════════════════════════════
+// Types
+// ═══════════════════════════════════════════════════════════════
+
 export interface CourseObjective {
   id?: number;
   text: string;
@@ -22,6 +26,9 @@ export interface Lesson {
   order: number;
   thumbnail?: string;
   course_id?: number;
+  // Returned by getLessonDetails (GET /teacher/lessons/:id) when backend includes them
+  Assignment?: LessonAssignment[];
+  LessonExam?: LessonExam[];
 }
 
 export interface Course {
@@ -83,7 +90,50 @@ export interface Exam {
   date: string;
 }
 
+// ── Lesson Homework (Assignment) ──────────────────────────────
+export interface LessonAssignment {
+  id: number;
+  title: string;
+  description?: string | null;
+  instructions?: string | null;
+  dueDate: string;
+  maxGrade: number;
+  status: string; // "DRAFT" | "PUBLISHED" | ...
+  lessonId?: number | null;
+  classId?: number;
+  teacherId?: number;
+}
+
+// ── Lesson Exam ───────────────────────────────────────────────
+export interface LessonExamQuestion {
+  id?: number;
+  text: string;
+  type: "MCQ" | "SHORT" | "FILE";
+  options?: any;
+  answer?: string | null;
+  marks: number;
+  order?: number;
+}
+
+export interface LessonExam {
+  id: number;
+  lessonId: number;
+  title: string;
+  description?: string | null;
+  duration: number;
+  totalMarks: number;
+  isPublished: boolean;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  LessonExamQuestion?: LessonExamQuestion[];
+}
+
+// ═══════════════════════════════════════════════════════════════
+// API object
+// ═══════════════════════════════════════════════════════════════
+
 export const teacherCoursesApi = {
+  // ── Courses ──────────────────────────────────────────────────
   getCourses: async (): Promise<{
     success: boolean;
     data: Course[];
@@ -270,7 +320,7 @@ export const teacherCoursesApi = {
     }
   },
 
-  // Upload course image
+  // ── Uploads ──────────────────────────────────────────────────
   uploadImage: async (
     imageUri: string,
   ): Promise<{ success: boolean; url: string }> => {
@@ -302,7 +352,6 @@ export const teacherCoursesApi = {
     }
   },
 
-  // Upload course video (returns public URL)
   uploadVideo: async (
     videoUri: string,
   ): Promise<{ success: boolean; url: string }> => {
@@ -342,7 +391,7 @@ export const teacherCoursesApi = {
     }
   },
 
-  // Get course lessons
+  // ── Lessons ──────────────────────────────────────────────────
   getCourseLessons: async (
     courseId: number,
   ): Promise<{ success: boolean; data: Lesson[] }> => {
@@ -358,7 +407,6 @@ export const teacherCoursesApi = {
     }
   },
 
-  // Create lesson
   createLesson: async (
     courseId: number,
     lessonData: Partial<Lesson>,
@@ -388,7 +436,6 @@ export const teacherCoursesApi = {
     }
   },
 
-  // Update lesson
   updateLesson: async (
     lessonId: number,
     lessonData: Partial<Lesson>,
@@ -415,7 +462,6 @@ export const teacherCoursesApi = {
     }
   },
 
-  // Delete lesson
   deleteLesson: async (
     lessonId: number,
   ): Promise<{ success: boolean; message: string }> => {
@@ -426,6 +472,223 @@ export const teacherCoursesApi = {
       return response;
     } catch (error) {
       console.error("Error deleting lesson:", error);
+      throw error;
+    }
+  },
+
+  /**
+   * Get one lesson with its linked homework (Assignment[]) + LessonExam[].
+   * ⚠ Backend needs GET /teacher/lessons/:lessonId that includes those relations.
+   */
+  getLessonDetails: async (
+    lessonId: number,
+  ): Promise<{ success: boolean; data: Lesson }> => {
+    try {
+      const response = await apiRequest(`/teacher/lessons/${lessonId}`, {
+        method: "GET",
+      });
+      return response;
+    } catch (error) {
+      console.error("Error fetching lesson details:", error);
+      throw error;
+    }
+  },
+
+  // ── Homework (Assignment) ────────────────────────────────────
+  /**
+   * Create an assignment (homework).
+   * `lessonIdOrCourseId` — pass the lesson id when creating from the lesson modal.
+   * Sends `lessonId` in the body so the student's getLessonDetail picks it up.
+   */
+  createAssignment: async (
+    lessonIdOrCourseId: number,
+    data: {
+      title: string;
+      description?: string;
+      instructions?: string;
+      dueDate: string;
+      max_points?: number;
+      is_published?: boolean;
+      courseId?: number;
+      lessonId?: number;
+      notify_students?: boolean;
+    },
+  ): Promise<{ success: boolean; data?: any; message?: string }> => {
+    try {
+      const body = {
+        title: data.title,
+        description: data.description ?? "",
+        instructions: data.instructions ?? "",
+        dueDate: data.dueDate,
+        max_points: data.max_points ?? 20,
+        is_published: data.is_published ?? true,
+        courseId: data.courseId,
+        lessonId: data.lessonId ?? lessonIdOrCourseId,
+        notify_students: data.notify_students ?? false,
+      };
+
+      const response = await apiRequest(`/teacher/assignments`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      return response;
+    } catch (error) {
+      console.error("Error creating assignment:", error);
+      throw error;
+    }
+  },
+
+  /**
+   * Update an existing assignment.
+   * ⚠ Backend needs PUT /teacher/assignments/:id (not in your controller yet).
+   */
+  updateAssignment: async (
+    assignmentId: number,
+    data: {
+      title?: string;
+      description?: string;
+      instructions?: string;
+      dueDate?: string;
+      max_points?: number;
+      is_published?: boolean;
+      status?: string;
+    },
+  ): Promise<{ success: boolean; data?: any; message?: string }> => {
+    try {
+      const body: any = { ...data };
+      if (data.is_published !== undefined && body.status === undefined) {
+        body.status = data.is_published ? "PUBLISHED" : "DRAFT";
+      }
+      const response = await apiRequest(
+        `/teacher/assignments/${assignmentId}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(body),
+        },
+      );
+      return response;
+    } catch (error) {
+      console.error("Error updating assignment:", error);
+      throw error;
+    }
+  },
+
+  deleteAssignment: async (
+    assignmentId: number,
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const response = await apiRequest(
+        `/teacher/assignments/${assignmentId}`,
+        {
+          method: "DELETE",
+        },
+      );
+      return response;
+    } catch (error) {
+      console.error("Error deleting assignment:", error);
+      throw error;
+    }
+  },
+
+  // ── Lesson Exam ──────────────────────────────────────────────
+  /**
+   * Create a LessonExam (with questions).
+   * ⚠ Backend needs POST /teacher/lessons/:lessonId/exams (not in your controller yet).
+   */
+  createLessonExam: async (
+    lessonId: number,
+    data: {
+      title: string;
+      description?: string;
+      duration: number;
+      totalMarks: number;
+      isPublished?: boolean;
+      startsAt?: string | null;
+      endsAt?: string | null;
+      questions?: LessonExamQuestion[];
+    },
+  ): Promise<{ success: boolean; data?: LessonExam; message?: string }> => {
+    try {
+      const body = {
+        title: data.title,
+        description: data.description ?? "",
+        duration: data.duration ?? 0,
+        totalMarks: data.totalMarks ?? 100,
+        isPublished: !!data.isPublished,
+        startsAt: data.startsAt ?? null,
+        endsAt: data.endsAt ?? null,
+        questions: (data.questions || []).map((q, i) => ({
+          text: q.text,
+          type: q.type || "MCQ",
+          options: q.options ?? undefined,
+          answer: q.answer ?? null,
+          marks: q.marks ?? 1,
+          order: q.order ?? i,
+        })),
+      };
+
+      const response = await apiRequest(`/teacher/lessons/${lessonId}/exams`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      return response;
+    } catch (error) {
+      console.error("Error creating lesson exam:", error);
+      throw error;
+    }
+  },
+
+  /**
+   * Update an existing LessonExam (replaces questions if provided).
+   * ⚠ Backend needs PUT /teacher/lesson-exams/:id (not in your controller yet).
+   */
+  updateLessonExam: async (
+    examId: number,
+    data: {
+      title?: string;
+      description?: string;
+      duration?: number;
+      totalMarks?: number;
+      isPublished?: boolean;
+      startsAt?: string | null;
+      endsAt?: string | null;
+      questions?: LessonExamQuestion[];
+    },
+  ): Promise<{ success: boolean; data?: LessonExam; message?: string }> => {
+    try {
+      const body: any = { ...data };
+      if (Array.isArray(data.questions)) {
+        body.questions = data.questions.map((q, i) => ({
+          text: q.text,
+          type: q.type || "MCQ",
+          options: q.options ?? undefined,
+          answer: q.answer ?? null,
+          marks: q.marks ?? 1,
+          order: q.order ?? i,
+        }));
+      }
+
+      const response = await apiRequest(`/teacher/lesson-exams/${examId}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      return response;
+    } catch (error) {
+      console.error("Error updating lesson exam:", error);
+      throw error;
+    }
+  },
+
+  deleteLessonExam: async (
+    examId: number,
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const response = await apiRequest(`/teacher/lesson-exams/${examId}`, {
+        method: "DELETE",
+      });
+      return response;
+    } catch (error) {
+      console.error("Error deleting lesson exam:", error);
       throw error;
     }
   },

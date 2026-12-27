@@ -2,7 +2,11 @@
 
 import { Header } from "@/components/Header";
 import { Colors } from "@/constants/Colors";
-import { Lesson, teacherCoursesApi } from "@/src/config/teacherCoursesApi";
+import {
+  Lesson,
+  resolveMediaUrl,
+  teacherCoursesApi,
+} from "@/src/config/teacherCoursesApi";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ImagePicker from "expo-image-picker";
@@ -39,11 +43,45 @@ interface Question {
   marks: number;
 }
 
+// ── media helpers (module level) ──
+const isLocalUri = (uri?: string | null) =>
+  !!uri && /^(file|content|ph|blob|data|assets-library):/i.test(uri.trim());
+
+/** What the backend accepts: "/uploads/x", "uploads/x" (fixed), or https://... */
+const normalizeMediaForBackend = (
+  raw: string | null | undefined,
+): string | undefined => {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (isLocalUri(trimmed)) return undefined;
+
+  if (
+    /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|0\.0\.0\.0)(:\d+)?/i.test(
+      trimmed,
+    )
+  ) {
+    const path = trimmed.replace(/^https?:\/\/[^/]+/i, "");
+    return path.startsWith("/") ? path : undefined;
+  }
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/uploads/")) return trimmed;
+  if (/^uploads\//i.test(trimmed)) return `/${trimmed}`;
+  return undefined;
+};
+
+/** What to show in <Image>: local previews as-is, server paths made absolute */
+const displayUri = (u?: string | null) => {
+  if (!u) return "";
+  return isLocalUri(u) ? u : resolveMediaUrl(u);
+};
+
 export default function EditCourse() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savingLesson, setSavingLesson] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingLessonThumb, setUploadingLessonThumb] = useState(false);
@@ -77,7 +115,6 @@ export default function EditCourse() {
     thumbnail: "",
   });
 
-  // ── NEW: modal tabs + homework + exam state ──
   const [modalTab, setModalTab] = useState<LessonModalTab>("lesson");
 
   // Homework
@@ -100,7 +137,6 @@ export default function EditCourse() {
     title: "",
     description: "",
     duration: "30",
-    totalMarks: "100",
     isPublished: false,
   });
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -112,7 +148,7 @@ export default function EditCourse() {
         setLessons(response.data || []);
       }
     } catch {
-      // Silently fail - just show empty lessons
+      // Silently fail
     }
   }, [id]);
 
@@ -170,6 +206,8 @@ export default function EditCourse() {
     fetchSubjects();
   }, [fetchCourseData, fetchSubjects]);
 
+  // ── course image: only keep the picked local file in `image`;
+  //    it is uploaded when the course is saved ──
   const handleImagePick = async () => {
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -178,7 +216,7 @@ export default function EditCourse() {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ["image"] as any,
         allowsEditing: true,
         aspect: [16, 9],
         quality: 0.8,
@@ -186,10 +224,6 @@ export default function EditCourse() {
 
       if (!result.canceled) {
         setImage(result.assets[0].uri);
-        setFormData((prev) => ({
-          ...prev,
-          thumbnail: result.assets[0].uri,
-        }));
       }
     } catch {
       Alert.alert("خطا", "مشکلی در انتخاب تصویر پیش آمد.");
@@ -205,7 +239,7 @@ export default function EditCourse() {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+        mediaTypes: ["video"] as any,
         allowsEditing: true,
         quality: 0.9,
       });
@@ -227,7 +261,7 @@ export default function EditCourse() {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ["image"] as any,
         allowsEditing: true,
         aspect: [16, 9],
         quality: 0.8,
@@ -241,28 +275,20 @@ export default function EditCourse() {
     }
   };
 
-  const isLocalUri = (uri?: string) =>
-    !!uri &&
-    (uri.startsWith("file://") ||
-      uri.startsWith("content://") ||
-      uri.startsWith("ph://"));
-
   const uploadLessonVideo = async (
     localUri: string,
   ): Promise<string | null> => {
     try {
       setUploadingVideo(true);
       const res = await teacherCoursesApi.uploadVideo(localUri);
-      if (!res.success || !res.url) {
-        throw new Error("NO_URL");
-      }
+      if (!res.success || !res.url) throw new Error("NO_URL");
       return res.url;
     } catch (e: any) {
       const msg = e?.message || "unknown";
       console.error("Video upload error:", msg);
       Alert.alert(
         "آپلود ویدیو ناموفق بود",
-        `درس بدون ویدیو ذخیره می‌شود.\n\nجزئیات: ${msg}`,
+        `درس ذخیره نشد. دوباره تلاش کنید یا ویدیو را حذف کنید.\n\n${msg}`,
       );
       return null;
     } finally {
@@ -279,8 +305,12 @@ export default function EditCourse() {
       if (!res.success || !res.url) throw new Error("NO_URL");
       return res.url;
     } catch (e: any) {
-      console.error("Thumbnail upload error:", e?.message);
-      Alert.alert("آپلود تصویر ناموفق بود", "درس بدون تصویر ذخیره می‌شود.");
+      const msg = e?.message || "unknown";
+      console.error("Thumbnail upload error:", msg);
+      Alert.alert(
+        "آپلود تصویر ناموفق بود",
+        `درس ذخیره نشد. دوباره تلاش کنید یا تصویر را حذف کنید.\n\n${msg}`,
+      );
       return null;
     } finally {
       setUploadingLessonThumb(false);
@@ -288,19 +318,7 @@ export default function EditCourse() {
   };
 
   // ---------- Lesson Management ----------
-  const handleAddLesson = () => {
-    setEditingLesson(null);
-    setLessonForm({
-      title: "",
-      description: "",
-      videoUrl: "",
-      duration: "",
-      is_free: false,
-      order: lessons.length + 1,
-      thumbnail: "",
-    });
-    // reset homework + exam state
-    setModalTab("lesson");
+  const resetHomeworkAndExam = () => {
     setEnableHomework(false);
     setExistingHomeworkId(null);
     setHwForm({
@@ -316,30 +334,57 @@ export default function EditCourse() {
       title: "",
       description: "",
       duration: "30",
-      totalMarks: "100",
       isPublished: false,
     });
     setQuestions([]);
+  };
+
+  const handleAddLesson = () => {
+    setEditingLesson(null);
+    const maxOrder = lessons.reduce((m, l) => Math.max(m, l.order || 0), 0);
+    setLessonForm({
+      title: "",
+      description: "",
+      videoUrl: "",
+      duration: "",
+      is_free: false,
+      order: maxOrder + 1,
+      thumbnail: "",
+    });
+    setModalTab("lesson");
+    resetHomeworkAndExam();
     setShowLessonModal(true);
   };
 
-  const handleEditLesson = (lesson: Lesson) => {
-    setEditingLesson(lesson);
-    setLessonForm({
-      title: lesson.title,
-      description: lesson.description || "",
-      videoUrl: lesson.videoUrl || "",
-      duration: lesson.duration?.toString() || "",
-      is_free: lesson.isFree,
-      order: lesson.order,
-      thumbnail: lesson.thumbnail || "",
-    });
+  const handleEditLesson = async (lesson: Lesson) => {
+    if (!lesson.id) return;
 
-    // preload existing homework (first assignment linked to this lesson)
+    // The lesson LIST has no homework/exam, so load the full details first
+    let full: any = null;
+    try {
+      const res = await teacherCoursesApi.getLessonDetails(lesson.id);
+      if (res.success && res.data) full = res.data;
+    } catch (e: any) {
+      console.error("getLessonDetails failed:", e?.message);
+    }
+    if (!full) {
+      Alert.alert("خطا", "بارگذاری اطلاعات درس ناموفق بود. دوباره تلاش کنید.");
+      return;
+    }
+
+    setEditingLesson(full as Lesson);
+    setLessonForm({
+      title: full.title || "",
+      description: full.description || "",
+      videoUrl: full.videoUrl || "",
+      duration: full.duration?.toString() || "",
+      is_free: !!full.isFree,
+      order: full.order ?? 1,
+      thumbnail: full.thumbnail || "",
+    });
     setModalTab("lesson");
-    const hw = Array.isArray((lesson as any).Assignment)
-      ? (lesson as any).Assignment[0]
-      : null;
+
+    const hw = Array.isArray(full.Assignment) ? full.Assignment[0] : null;
     if (hw) {
       setEnableHomework(true);
       setExistingHomeworkId(hw.id);
@@ -364,10 +409,7 @@ export default function EditCourse() {
       });
     }
 
-    // preload existing exam
-    const ex = Array.isArray((lesson as any).LessonExam)
-      ? (lesson as any).LessonExam[0]
-      : null;
+    const ex = Array.isArray(full.LessonExam) ? full.LessonExam[0] : null;
     if (ex) {
       setEnableExam(true);
       setExistingExamId(ex.id);
@@ -375,7 +417,6 @@ export default function EditCourse() {
         title: ex.title || "",
         description: ex.description || "",
         duration: ex.duration?.toString() || "30",
-        totalMarks: ex.totalMarks?.toString() || "100",
         isPublished: !!ex.isPublished,
       });
       setQuestions(
@@ -395,7 +436,6 @@ export default function EditCourse() {
         title: "",
         description: "",
         duration: "30",
-        totalMarks: "100",
         isPublished: false,
       });
       setQuestions([]);
@@ -414,7 +454,7 @@ export default function EditCourse() {
           try {
             const response = await teacherCoursesApi.deleteLesson(lessonId);
             if (response.success) {
-              setLessons(lessons.filter((lesson) => lesson.id !== lessonId));
+              setLessons((prev) => prev.filter((l) => l.id !== lessonId));
               Alert.alert("موفقیت", "درس با موفقیت حذف شد.");
             }
           } catch {
@@ -445,13 +485,15 @@ export default function EditCourse() {
     );
   };
 
+  // Keeps the correct answer in sync when its option text is edited
   const updateOption = (qIdx: number, oIdx: number, value: string) => {
     setQuestions((prev) =>
       prev.map((q, i) => {
         if (i !== qIdx) return q;
         const opts = [...q.options];
+        const wasCorrect = q.answer !== "" && q.answer === opts[oIdx];
         opts[oIdx] = value;
-        return { ...q, options: opts };
+        return { ...q, options: opts, answer: wasCorrect ? value : q.answer };
       }),
     );
   };
@@ -460,166 +502,267 @@ export default function EditCourse() {
     setQuestions((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const validateHomework = (): string | null => {
+    if (!hwForm.title.trim()) return "عنوان کارخانگی الزامی است";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(hwForm.dueDate.trim())) {
+      return "تاریخ تحویل را به شکل YYYY-MM-DD (میلادی) وارد کنید";
+    }
+    const year = Number(hwForm.dueDate.slice(0, 4));
+    if (year < 2000 || year > 2100) {
+      return "سال تاریخ تحویل باید میلادی باشد (مثال: 2026-03-15)";
+    }
+    return null;
+  };
+
+  const validateExam = (): string | null => {
+    if (!examForm.title.trim()) return "عنوان آزمون الزامی است";
+    const valid = questions.filter((q) => q.text.trim());
+    if (valid.length === 0) return "حداقل یک سوال اضافه کنید";
+    if (!(parseInt(examForm.duration) > 0))
+      return "مدت آزمون باید بیشتر از صفر باشد";
+
+    for (let i = 0; i < valid.length; i++) {
+      const q = valid[i];
+      const n = i + 1;
+      if (!(q.marks > 0)) return `نمره سوال ${n} نامعتبر است`;
+      if (q.type === "MCQ") {
+        const opts = q.options.map((o) => o.trim()).filter(Boolean);
+        if (opts.length < 2) return `سوال ${n}: حداقل دو گزینه لازم است`;
+        if (new Set(opts).size !== opts.length)
+          return `سوال ${n}: گزینه‌ها تکراری هستند`;
+        if (!q.answer.trim() || !opts.includes(q.answer.trim())) {
+          return `سوال ${n}: پاسخ صحیح را انتخاب کنید`;
+        }
+      }
+    }
+    return null;
+  };
+
   const handleSaveLesson = async () => {
+    if (savingLesson) return;
+
     if (!lessonForm.title.trim()) {
       Alert.alert("خطا", "عنوان درس الزامی است.");
       return;
     }
-
     const durationNum = lessonForm.duration ? parseInt(lessonForm.duration) : 0;
     if (lessonForm.duration && isNaN(durationNum)) {
       Alert.alert("خطا", "مدت زمان باید یک عدد باشد");
       return;
     }
+    if (enableHomework) {
+      const err = validateHomework();
+      if (err) {
+        setModalTab("homework");
+        Alert.alert("خطا", err);
+        return;
+      }
+    }
+    if (enableExam) {
+      const err = validateExam();
+      if (err) {
+        setModalTab("exam");
+        Alert.alert("خطا", err);
+        return;
+      }
+    }
+
+    setSavingLesson(true);
+    const problems: string[] = [];
+    const notices: string[] = [];
 
     try {
-      // 1) Video: upload if local; if upload fails, save lesson WITHOUT video
-      let finalVideoUrl: string | null = lessonForm.videoUrl || null;
+      // ── 1) VIDEO (optional) ──
+      let finalVideoUrl: string | null = lessonForm.videoUrl.trim() || null;
       if (finalVideoUrl && isLocalUri(finalVideoUrl)) {
         const uploaded = await uploadLessonVideo(finalVideoUrl);
+        if (!uploaded) return; // upload failed: stop (never wipe the old value)
         finalVideoUrl = uploaded;
       }
-
-      // 2) Thumbnail: optional, same logic
-      let finalThumbnail: string | null = lessonForm.thumbnail || null;
-      if (finalThumbnail && isLocalUri(finalThumbnail)) {
-        const uploaded = await uploadLessonThumbnail(finalThumbnail);
-        finalThumbnail = uploaded;
+      const cleanVideo = normalizeMediaForBackend(finalVideoUrl);
+      if (finalVideoUrl && !cleanVideo) {
+        setModalTab("lesson");
+        Alert.alert(
+          "خطا",
+          "آدرس ویدیو معتبر نیست. لینک باید با http:// یا https:// شروع شود.",
+        );
+        return;
       }
 
-      const lessonData = {
-        title: lessonForm.title,
+      // ── 2) PICTURE (optional) ──
+      let finalThumb: string | null = lessonForm.thumbnail.trim() || null;
+      if (finalThumb && isLocalUri(finalThumb)) {
+        const uploaded = await uploadLessonThumbnail(finalThumb);
+        if (!uploaded) return;
+        finalThumb = uploaded;
+      }
+      const cleanThumb = normalizeMediaForBackend(finalThumb);
+      if (finalThumb && !cleanThumb) {
+        setModalTab("lesson");
+        Alert.alert(
+          "خطا",
+          "آدرس تصویر معتبر نیست؛ تصویر را دوباره انتخاب کنید.",
+        );
+        return;
+      }
+
+      const lessonData: any = {
+        title: lessonForm.title.trim(),
         description: lessonForm.description,
-        videoUrl: finalVideoUrl || "",
+        videoUrl: cleanVideo || "", // "" = no video
+        thumbnail: cleanThumb || "", // "" = no picture (removes an old one)
         duration: durationNum,
-        is_free: lessonForm.is_free,
+        isFree: lessonForm.is_free,
         order: lessonForm.order,
-        thumbnail: finalThumbnail || undefined,
       };
 
-      // ── STEP 1: Save the lesson ──
+      // ── 3) SAVE LESSON (update if it already exists, even if just created) ──
       let savedLessonId: number | null = editingLesson?.id ?? null;
 
-      if (editingLesson && editingLesson.id) {
+      if (savedLessonId) {
         const response = await teacherCoursesApi.updateLesson(
-          editingLesson.id,
-          { ...lessonData, course_id: Number(id) },
+          savedLessonId,
+          lessonData,
         );
-
-        if (response.success) {
-          const updatedLesson: Lesson = {
-            ...editingLesson,
-            ...lessonData,
-            id: editingLesson.id,
-          };
-          setLessons(
-            lessons.map((lesson) =>
-              lesson.id === editingLesson.id ? updatedLesson : lesson,
-            ),
-          );
+        if (!response.success) {
+          Alert.alert("خطا", response.message || "به‌روزرسانی درس ناموفق بود");
+          return;
         }
+        const idNow = savedLessonId;
+        setLessons((prev) =>
+          prev.map((l) =>
+            l.id === idNow ? { ...l, ...(response.data || lessonData) } : l,
+          ),
+        );
       } else {
         const response = await teacherCoursesApi.createLesson(Number(id), {
           ...lessonData,
           course_id: Number(id),
         });
-
-        if (response.success && response.data?.id) {
-          savedLessonId = response.data.id;
-          setLessons([...lessons, response.data]);
+        if (!response.success || !response.data?.id) {
+          Alert.alert("خطا", response.message || "ایجاد درس ناموفق بود");
+          return;
         }
+        savedLessonId = response.data.id as number;
+        setLessons((prev) => [...prev, response.data]);
+        setEditingLesson(response.data); // a retry will UPDATE, not duplicate
       }
 
-      // ── STEP 2: Homework ──
-      if (
-        savedLessonId &&
-        enableHomework &&
-        hwForm.title.trim() &&
-        hwForm.dueDate.trim()
-      ) {
-        try {
-          if (existingHomeworkId) {
-            await teacherCoursesApi.updateAssignment(existingHomeworkId, {
-              title: hwForm.title,
-              description: hwForm.description,
-              dueDate: hwForm.dueDate,
-              max_points: parseInt(hwForm.maxPoints) || 20,
-              is_published: hwForm.isPublished,
-            });
-          } else {
-            const hwRes = await teacherCoursesApi.createAssignment(
-              savedLessonId,
-              {
-                title: hwForm.title,
-                description: hwForm.description,
+      // ── 4) HOMEWORK ──
+      try {
+        if (enableHomework) {
+          const hwPayload = {
+            title: hwForm.title.trim(),
+            description: hwForm.description,
+            dueDate: hwForm.dueDate.trim(),
+            max_points: parseInt(hwForm.maxPoints) || 20,
+            is_published: hwForm.isPublished,
+          };
+          const hwRes = existingHomeworkId
+            ? await teacherCoursesApi.updateAssignment(
+                existingHomeworkId,
+                hwPayload,
+              )
+            : await teacherCoursesApi.createAssignment(savedLessonId, {
+                ...hwPayload,
                 instructions: "",
-                dueDate: hwForm.dueDate,
-                max_points: parseInt(hwForm.maxPoints) || 20,
-                is_published: hwForm.isPublished,
                 courseId: Number(id),
                 lessonId: savedLessonId,
                 notify_students: false,
-              },
-            );
-            if (hwRes.success && hwRes.data?.id) {
-              setExistingHomeworkId(hwRes.data.id);
-            }
+              });
+          if (!hwRes.success) {
+            problems.push("کارخانگی");
+          } else if (!existingHomeworkId && hwRes.data?.id) {
+            setExistingHomeworkId(hwRes.data.id);
           }
-        } catch (e: any) {
-          console.error("Homework save failed:", e?.message);
-          Alert.alert(
-            "هشدار",
-            "ذخیره کارخانگی ناموفق بود: " + (e?.message || ""),
+        } else if (existingHomeworkId) {
+          // switched off: hide from students, keep submissions
+          const r = await teacherCoursesApi.updateAssignment(
+            existingHomeworkId,
+            { is_published: false },
           );
+          if (!r.success) problems.push("کارخانگی");
         }
+      } catch (e: any) {
+        console.error("Homework save failed:", e?.message);
+        problems.push(`کارخانگی (${e?.message || "خطا"})`);
       }
 
-      // ── STEP 3: Exam ──
-      if (savedLessonId && enableExam && examForm.title.trim()) {
-        try {
+      // ── 5) EXAM ──
+      try {
+        if (enableExam) {
+          const built = questions
+            .filter((q) => q.text.trim())
+            .map((q) => ({
+              text: q.text.trim(),
+              type: q.type,
+              options:
+                q.type === "MCQ"
+                  ? q.options.map((o) => o.trim()).filter(Boolean)
+                  : [],
+              answer: q.answer.trim(),
+              marks: q.marks,
+            }));
+          const totalMarks = built.reduce((s, q) => s + q.marks, 0);
+
           const payload = {
-            title: examForm.title,
+            title: examForm.title.trim(),
             description: examForm.description,
             duration: parseInt(examForm.duration) || 0,
-            totalMarks: parseInt(examForm.totalMarks) || 100,
+            totalMarks,
             isPublished: examForm.isPublished,
-            questions: questions
-              .filter((q) => q.text.trim())
-              .map((q) => ({
-                text: q.text,
-                type: q.type,
-                options: q.options,
-                answer: q.answer,
-                marks: q.marks,
-              })),
+            questions: built,
           };
 
-          if (existingExamId) {
-            await teacherCoursesApi.updateLessonExam(existingExamId, payload);
+          const exRes = existingExamId
+            ? await teacherCoursesApi.updateLessonExam(existingExamId, payload)
+            : await teacherCoursesApi.createLessonExam(savedLessonId, payload);
+
+          if (!exRes.success) {
+            problems.push("آزمون");
           } else {
-            const exRes = await teacherCoursesApi.createLessonExam(
-              savedLessonId,
-              payload,
-            );
-            if (exRes.success && exRes.data?.id) {
+            if (!existingExamId && exRes.data?.id)
               setExistingExamId(exRes.data.id);
+            if ((exRes as any).questionsLocked) {
+              notices.push(
+                "سوالات آزمون تغییر نکرد چون دانش‌آموزان در آن شرکت کرده‌اند؛ سایر تغییرات ذخیره شد.",
+              );
             }
           }
-        } catch (e: any) {
-          console.error("Exam save failed:", e?.message);
-          Alert.alert("هشدار", "ذخیره آزمون ناموفق بود: " + (e?.message || ""));
+        } else if (existingExamId) {
+          // switched off: unpublish, keep student results
+          const r = await teacherCoursesApi.updateLessonExam(existingExamId, {
+            isPublished: false,
+          });
+          if (!r.success) problems.push("آزمون");
         }
+      } catch (e: any) {
+        console.error("Exam save failed:", e?.message);
+        problems.push(`آزمون (${e?.message || "خطا"})`);
+      }
+
+      if (problems.length > 0) {
+        // keep the dialog open: the lesson IS saved, Save again retries the rest
+        Alert.alert(
+          "هشدار",
+          `درس ذخیره شد اما این بخش‌ها ذخیره نشدند: ${problems.join("، ")}\n\nدوباره «ذخیره» را بزنید.`,
+        );
+        return;
       }
 
       Alert.alert(
         "موفقیت",
-        editingLesson ? "درس با موفقیت ویرایش شد." : "درس جدید اضافه شد.",
+        (editingLesson ? "درس با موفقیت ویرایش شد." : "درس جدید اضافه شد.") +
+          (notices.length ? `\n\n${notices.join("\n")}` : ""),
       );
       setShowLessonModal(false);
       setEditingLesson(null);
+      fetchCourseLessons();
     } catch (error: any) {
-      console.error("Error saving lesson:", error?.message);
-      Alert.alert("خطا", "مشکلی در ذخیره درس پیش آمد.");
+      console.error("Error saving lesson:", error?.message || error);
+      Alert.alert("خطا", error?.message || "مشکلی در ذخیره درس پیش آمد.");
+    } finally {
+      setSavingLesson(false);
     }
   };
 
@@ -666,28 +809,29 @@ export default function EditCourse() {
     setSaving(true);
 
     try {
-      let thumbnailUrl = formData.thumbnail;
-      if (image && image !== formData.thumbnail) {
+      let thumbnailUrl = formData.thumbnail; // existing server value
+      if (image && isLocalUri(image)) {
         setUploadingImage(true);
         try {
           const uploaded = await teacherCoursesApi.uploadImage(image);
           thumbnailUrl = uploaded.url;
-        } catch {
+        } catch (e: any) {
           Alert.alert(
             "آپلود تصویر دوره ناموفق بود",
-            "دوره بدون تصویر ذخیره می‌شود.",
+            `دوره بدون تغییر تصویر ذخیره می‌شود.\n\n${e?.message || ""}`,
           );
         }
       }
 
-      const updateData = {
+      const cleanCourseThumb = normalizeMediaForBackend(thumbnailUrl);
+
+      const updateData: any = {
         title: formData.title,
         description: formData.description,
         subject: formData.subject,
         duration: parseInt(formData.duration) || 0,
         schedule: formData.schedule,
         capacity: formData.capacity ? parseInt(formData.capacity) : undefined,
-        thumbnail: thumbnailUrl,
         classId: formData.classId,
         is_active: formData.is_active,
         objectives: formData.objectives
@@ -697,6 +841,7 @@ export default function EditCourse() {
           .filter((req) => req.trim() !== "")
           .map((text) => ({ text })),
       };
+      if (cleanCourseThumb) updateData.thumbnail = cleanCourseThumb;
 
       const response = await teacherCoursesApi.updateCourse(
         Number(id),
@@ -707,10 +852,12 @@ export default function EditCourse() {
         Alert.alert("موفقیت", "تغییرات دوره با موفقیت ذخیره شد!", [
           { text: "باشه", onPress: () => router.back() },
         ]);
+      } else {
+        Alert.alert("خطا", (response as any).message || "ذخیره ناموفق بود");
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error updating course:", error);
-      Alert.alert("خطا", "مشکلی در ذخیره تغییرات پیش آمد.");
+      Alert.alert("خطا", error?.message || "مشکلی در ذخیره تغییرات پیش آمد.");
     } finally {
       setUploadingImage(false);
       setSaving(false);
@@ -741,6 +888,9 @@ export default function EditCourse() {
       ],
     );
   };
+
+  const computedTotalMarks = questions.reduce((s, q) => s + (q.marks || 0), 0);
+  const lessonBusy = savingLesson || uploadingVideo || uploadingLessonThumb;
 
   if (loading) {
     return (
@@ -789,7 +939,10 @@ export default function EditCourse() {
             onPress={handleImagePick}
           >
             {image ? (
-              <Image source={{ uri: image }} style={styles.selectedImage} />
+              <Image
+                source={{ uri: displayUri(image) }}
+                style={styles.selectedImage}
+              />
             ) : (
               <View style={styles.imagePlaceholder}>
                 <Ionicons
@@ -827,7 +980,7 @@ export default function EditCourse() {
                 هنوز درسی اضافه نکرده‌اید
               </Text>
               <Text style={styles.emptyLessonsSubtext}>
-                درس‌ها می‌توانند ویدیو داشته باشند یا فقط متن باشند
+                هر درس می‌تواند تصویر و ویدیو داشته باشد، یا فقط متن باشد
               </Text>
               <TouchableOpacity
                 style={styles.addFirstButton}
@@ -845,13 +998,13 @@ export default function EditCourse() {
                 رایگان)
               </Text>
 
-              {lessons
+              {[...lessons]
                 .sort((a, b) => (a.order || 0) - (b.order || 0))
                 .map((lesson, index) => (
                   <View key={lesson.id || index} style={styles.lessonItem}>
                     {lesson.thumbnail ? (
                       <Image
-                        source={{ uri: lesson.thumbnail }}
+                        source={{ uri: displayUri(lesson.thumbnail) }}
                         style={styles.lessonThumb}
                       />
                     ) : (
@@ -1158,7 +1311,7 @@ export default function EditCourse() {
         <View style={styles.spacer} />
       </ScrollView>
 
-      {/* ── Lesson Modal (now with 3 tabs) ── */}
+      {/* Lesson Modal with 3 tabs */}
       <Modal
         visible={showLessonModal}
         transparent
@@ -1176,7 +1329,6 @@ export default function EditCourse() {
               </TouchableOpacity>
             </View>
 
-            {/* Tab switcher */}
             <View style={styles.modalTabs}>
               <ModalTabBtn
                 icon="play-circle"
@@ -1200,8 +1352,11 @@ export default function EditCourse() {
               />
             </View>
 
-            <ScrollView style={styles.modalBody}>
-              {/* ═══ LESSON TAB ═══ */}
+            <ScrollView
+              style={styles.modalBody}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* LESSON TAB */}
               {modalTab === "lesson" && (
                 <>
                   <View style={styles.modalFormGroup}>
@@ -1234,7 +1389,93 @@ export default function EditCourse() {
                     />
                   </View>
 
-                  {/* VIDEO SECTION — OPTIONAL */}
+                  {/* ── PICTURE (optional) ── */}
+                  <View style={styles.modalFormGroup}>
+                    <Text style={styles.modalLabel}>تصویر درس (اختیاری)</Text>
+
+                    {lessonForm.thumbnail ? (
+                      <View style={styles.thumbBox}>
+                        <Image
+                          source={{ uri: displayUri(lessonForm.thumbnail) }}
+                          style={styles.lessonThumbPreview}
+                        />
+                        <View style={styles.thumbActions}>
+                          <TouchableOpacity
+                            style={styles.thumbBtn}
+                            onPress={handlePickLessonThumbnail}
+                            disabled={uploadingLessonThumb}
+                          >
+                            <Ionicons
+                              name="swap-horizontal"
+                              size={16}
+                              color={Colors.primary}
+                            />
+                            <Text style={styles.thumbBtnText}>تغییر تصویر</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.thumbBtn,
+                              { borderColor: Colors.danger },
+                            ]}
+                            onPress={() =>
+                              setLessonForm((prev) => ({
+                                ...prev,
+                                thumbnail: "",
+                              }))
+                            }
+                          >
+                            <Ionicons
+                              name="trash"
+                              size={16}
+                              color={Colors.danger}
+                            />
+                            <Text
+                              style={[
+                                styles.thumbBtnText,
+                                { color: Colors.danger },
+                              ]}
+                            >
+                              حذف
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        style={styles.uploadButton}
+                        onPress={handlePickLessonThumbnail}
+                        disabled={uploadingLessonThumb}
+                      >
+                        <Ionicons
+                          name="image-outline"
+                          size={20}
+                          color={Colors.primary}
+                        />
+                        <Text style={styles.uploadButtonText}>
+                          انتخاب تصویر
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {isLocalUri(lessonForm.thumbnail) && (
+                      <View style={styles.localFileBadge}>
+                        <Ionicons
+                          name="checkmark-circle"
+                          size={16}
+                          color={Colors.success}
+                        />
+                        <Text style={styles.localFileText} numberOfLines={1}>
+                          تصویر انتخاب شد (هنگام ذخیره آپلود می‌شود)
+                        </Text>
+                      </View>
+                    )}
+                    <Text style={styles.modalHint}>
+                      دانش‌آموزان این تصویر را می‌بینند. اگر ویدیو ندارید، تصویر
+                      به جای ویدیو نمایش داده می‌شود.
+                    </Text>
+                  </View>
+
+                  {/* ── VIDEO (optional) ── */}
                   <View style={styles.modalFormGroup}>
                     <Text style={styles.modalLabel}>ویدیو درس (اختیاری)</Text>
 
@@ -1276,6 +1517,7 @@ export default function EditCourse() {
                     <TextInput
                       style={styles.modalInput}
                       placeholder="https://example.com/video.mp4"
+                      autoCapitalize="none"
                       value={
                         isLocalUri(lessonForm.videoUrl)
                           ? ""
@@ -1301,33 +1543,6 @@ export default function EditCourse() {
                       اگر ویدیو ندارید، خالی بگذارید — درس بدون ویدیو ذخیره
                       می‌شود
                     </Text>
-                  </View>
-
-                  {/* Optional thumbnail */}
-                  <View style={styles.modalFormGroup}>
-                    <Text style={styles.modalLabel}>
-                      تصویر پیش‌نمایش درس (اختیاری)
-                    </Text>
-                    <TouchableOpacity
-                      style={styles.uploadButton}
-                      onPress={handlePickLessonThumbnail}
-                      disabled={uploadingLessonThumb}
-                    >
-                      <Ionicons
-                        name="image-outline"
-                        size={20}
-                        color={Colors.primary}
-                      />
-                      <Text style={styles.uploadButtonText}>
-                        {lessonForm.thumbnail ? "تغییر تصویر" : "انتخاب تصویر"}
-                      </Text>
-                    </TouchableOpacity>
-                    {lessonForm.thumbnail ? (
-                      <Image
-                        source={{ uri: lessonForm.thumbnail }}
-                        style={styles.lessonThumbPreview}
-                      />
-                    ) : null}
                   </View>
 
                   <View style={styles.modalFormGroup}>
@@ -1372,7 +1587,7 @@ export default function EditCourse() {
                       onChangeText={(text) =>
                         setLessonForm((prev) => ({
                           ...prev,
-                          order: parseInt(text) || 0,
+                          order: parseInt(text) || 1,
                         }))
                       }
                       keyboardType="numeric"
@@ -1384,7 +1599,7 @@ export default function EditCourse() {
                 </>
               )}
 
-              {/* ═══ HOMEWORK TAB ═══ */}
+              {/* HOMEWORK TAB */}
               {modalTab === "homework" && (
                 <>
                   <View style={styles.modalToggleRow}>
@@ -1407,6 +1622,13 @@ export default function EditCourse() {
                         در حال ویرایش کارخانگی موجود
                       </Text>
                     </View>
+                  )}
+
+                  {existingHomeworkId && !enableHomework && (
+                    <Text style={styles.modalHint}>
+                      با ذخیره، این کارخانگی از دید دانش‌آموزان پنهان می‌شود
+                      (تحویل‌ها حذف نمی‌شوند).
+                    </Text>
                   )}
 
                   {!enableHomework ? (
@@ -1496,7 +1718,7 @@ export default function EditCourse() {
                 </>
               )}
 
-              {/* ═══ EXAM TAB ═══ */}
+              {/* EXAM TAB */}
               {modalTab === "exam" && (
                 <>
                   <View style={styles.modalToggleRow}>
@@ -1519,6 +1741,13 @@ export default function EditCourse() {
                         در حال ویرایش آزمون موجود ({questions.length} سوال)
                       </Text>
                     </View>
+                  )}
+
+                  {existingExamId && !enableExam && (
+                    <Text style={styles.modalHint}>
+                      با ذخیره، این آزمون از دید دانش‌آموزان پنهان می‌شود (نتایج
+                      حذف نمی‌شوند).
+                    </Text>
                   )}
 
                   {!enableExam ? (
@@ -1575,16 +1804,14 @@ export default function EditCourse() {
                         </View>
                         <View style={{ width: 12 }} />
                         <View style={[styles.modalFormGroup, { flex: 1 }]}>
-                          <Text style={styles.modalLabel}>کل نمره</Text>
-                          <TextInput
-                            style={styles.modalInput}
-                            value={examForm.totalMarks}
-                            onChangeText={(t) =>
-                              setExamForm((p) => ({ ...p, totalMarks: t }))
-                            }
-                            keyboardType="numeric"
-                            textAlign="right"
-                          />
+                          <Text style={styles.modalLabel}>
+                            کل نمره (خودکار)
+                          </Text>
+                          <View style={[styles.modalInput, styles.readonlyBox]}>
+                            <Text style={styles.readonlyText}>
+                              {computedTotalMarks}
+                            </Text>
+                          </View>
                         </View>
                       </View>
 
@@ -1716,10 +1943,10 @@ export default function EditCourse() {
                               </Text>
                               <TextInput
                                 style={[styles.modalInput, { width: 80 }]}
-                                value={q.marks.toString()}
+                                value={q.marks ? String(q.marks) : ""}
                                 onChangeText={(t) =>
                                   updateQuestion(qIdx, {
-                                    marks: parseInt(t) || 1,
+                                    marks: t === "" ? 0 : Number(t) || 0,
                                   })
                                 }
                                 keyboardType="numeric"
@@ -1758,11 +1985,15 @@ export default function EditCourse() {
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={[styles.modalButton, styles.modalSaveButton]}
+                style={[
+                  styles.modalButton,
+                  styles.modalSaveButton,
+                  lessonBusy && { opacity: 0.6 },
+                ]}
                 onPress={handleSaveLesson}
-                disabled={uploadingVideo || uploadingLessonThumb}
+                disabled={lessonBusy}
               >
-                {uploadingVideo || uploadingLessonThumb ? (
+                {lessonBusy ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
                   <Text style={styles.modalSaveButtonText}>
@@ -2050,8 +2281,6 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.border,
   },
   modalTitle: { fontSize: 18, fontWeight: "bold", color: Colors.text },
-
-  // NEW: modal tab switcher
   modalTabs: {
     flexDirection: "row",
     backgroundColor: Colors.card,
@@ -2071,7 +2300,6 @@ const styles = StyleSheet.create({
   modalTabBtnActive: { borderBottomColor: Colors.primary },
   modalTabText: { fontSize: 12, color: Colors.textSecondary },
   modalTabTextActive: { color: Colors.primary, fontWeight: "600" },
-
   modalBody: { padding: 16, maxHeight: 480 },
   modalFormGroup: { marginBottom: 20 },
   modalLabel: {
@@ -2091,6 +2319,8 @@ const styles = StyleSheet.create({
     textAlign: "right",
   },
   modalTextArea: { minHeight: 80, textAlignVertical: "top" },
+  readonlyBox: { justifyContent: "center", backgroundColor: Colors.background },
+  readonlyText: { fontSize: 15, color: Colors.text, textAlign: "right" },
   modalHint: { fontSize: 11, color: Colors.textSecondary, marginTop: 4 },
   modalToggleRow: {
     flexDirection: "row",
@@ -2118,8 +2348,6 @@ const styles = StyleSheet.create({
   },
   modalSaveButton: { backgroundColor: Colors.primary },
   modalSaveButtonText: { fontSize: 14, color: "#fff", fontWeight: "bold" },
-
-  // NEW: modal content shared styles
   modalEmptyState: { alignItems: "center", paddingVertical: 24 },
   modalEmptyText: {
     fontSize: 13,
@@ -2193,7 +2421,6 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.success,
     borderColor: Colors.success,
   },
-
   uploadButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -2217,11 +2444,32 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   localFileText: { fontSize: 12, color: Colors.success, flex: 1 },
+  thumbBox: {
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    overflow: "hidden",
+    marginBottom: 8,
+  },
   lessonThumbPreview: {
     width: "100%",
-    height: 120,
-    borderRadius: 8,
-    marginTop: 8,
+    height: 150,
     resizeMode: "cover",
+    backgroundColor: Colors.border,
   },
+  thumbActions: { flexDirection: "row", gap: 10, padding: 10 },
+  thumbBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    backgroundColor: Colors.background,
+  },
+  thumbBtnText: { fontSize: 13, fontWeight: "600", color: Colors.primary },
 });

@@ -8,7 +8,6 @@ import {
   teacherCoursesApi,
 } from "@/src/config/teacherCoursesApi";
 import { Ionicons } from "@expo/vector-icons";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
@@ -183,21 +182,13 @@ export default function EditCourse() {
     }
   }, [id, fetchCourseLessons]);
 
+  // ★ Uses teacherCoursesApi.getSubjects() — no raw fetch, no .env URL
   const fetchSubjects = useCallback(async () => {
     try {
-      const token = await AsyncStorage.getItem("auth_token");
-      const subjectsResponse = await fetch(
-        `${process.env.EXPO_PUBLIC_API_URL}/teacher/subjects`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      );
-      const subjectsData = await subjectsResponse.json();
-      setSubjects(subjectsData.data || []);
+      const res = await teacherCoursesApi.getSubjects();
+      if (res.success) setSubjects(res.data || []);
     } catch {
-      // Silently fail
+      // silently fail
     }
   }, []);
 
@@ -359,7 +350,6 @@ export default function EditCourse() {
   const handleEditLesson = async (lesson: Lesson) => {
     if (!lesson.id) return;
 
-    // The lesson LIST has no homework/exam, so load the full details first
     let full: any = null;
     try {
       const res = await teacherCoursesApi.getLessonDetails(lesson.id);
@@ -485,7 +475,6 @@ export default function EditCourse() {
     );
   };
 
-  // Keeps the correct answer in sync when its option text is edited
   const updateOption = (qIdx: number, oIdx: number, value: string) => {
     setQuestions((prev) =>
       prev.map((q, i) => {
@@ -572,11 +561,11 @@ export default function EditCourse() {
     const notices: string[] = [];
 
     try {
-      // ── 1) VIDEO (optional) ──
+      // ── 1) VIDEO ──
       let finalVideoUrl: string | null = lessonForm.videoUrl.trim() || null;
       if (finalVideoUrl && isLocalUri(finalVideoUrl)) {
         const uploaded = await uploadLessonVideo(finalVideoUrl);
-        if (!uploaded) return; // upload failed: stop (never wipe the old value)
+        if (!uploaded) return;
         finalVideoUrl = uploaded;
       }
       const cleanVideo = normalizeMediaForBackend(finalVideoUrl);
@@ -589,7 +578,7 @@ export default function EditCourse() {
         return;
       }
 
-      // ── 2) PICTURE (optional) ──
+      // ── 2) PICTURE ──
       let finalThumb: string | null = lessonForm.thumbnail.trim() || null;
       if (finalThumb && isLocalUri(finalThumb)) {
         const uploaded = await uploadLessonThumbnail(finalThumb);
@@ -609,14 +598,14 @@ export default function EditCourse() {
       const lessonData: any = {
         title: lessonForm.title.trim(),
         description: lessonForm.description,
-        videoUrl: cleanVideo || "", // "" = no video
-        thumbnail: cleanThumb || "", // "" = no picture (removes an old one)
+        videoUrl: cleanVideo || "",
+        thumbnail: cleanThumb || "",
         duration: durationNum,
         isFree: lessonForm.is_free,
         order: lessonForm.order,
       };
 
-      // ── 3) SAVE LESSON (update if it already exists, even if just created) ──
+      // ── 3) SAVE LESSON ──
       let savedLessonId: number | null = editingLesson?.id ?? null;
 
       if (savedLessonId) {
@@ -645,7 +634,7 @@ export default function EditCourse() {
         }
         savedLessonId = response.data.id as number;
         setLessons((prev) => [...prev, response.data]);
-        setEditingLesson(response.data); // a retry will UPDATE, not duplicate
+        setEditingLesson(response.data);
       }
 
       // ── 4) HOMEWORK ──
@@ -676,7 +665,6 @@ export default function EditCourse() {
             setExistingHomeworkId(hwRes.data.id);
           }
         } else if (existingHomeworkId) {
-          // switched off: hide from students, keep submissions
           const r = await teacherCoursesApi.updateAssignment(
             existingHomeworkId,
             { is_published: false },
@@ -730,7 +718,6 @@ export default function EditCourse() {
             }
           }
         } else if (existingExamId) {
-          // switched off: unpublish, keep student results
           const r = await teacherCoursesApi.updateLessonExam(existingExamId, {
             isPublished: false,
           });
@@ -742,7 +729,6 @@ export default function EditCourse() {
       }
 
       if (problems.length > 0) {
-        // keep the dialog open: the lesson IS saved, Save again retries the rest
         Alert.alert(
           "هشدار",
           `درس ذخیره شد اما این بخش‌ها ذخیره نشدند: ${problems.join("، ")}\n\nدوباره «ذخیره» را بزنید.`,
@@ -809,7 +795,7 @@ export default function EditCourse() {
     setSaving(true);
 
     try {
-      let thumbnailUrl = formData.thumbnail; // existing server value
+      let thumbnailUrl = formData.thumbnail;
       if (image && isLocalUri(image)) {
         setUploadingImage(true);
         try {
@@ -931,7 +917,6 @@ export default function EditCourse() {
       />
 
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Course Image */}
         <View style={styles.imageSection}>
           <Text style={styles.sectionTitle}>تصویر دوره</Text>
           <TouchableOpacity
@@ -1389,7 +1374,6 @@ export default function EditCourse() {
                     />
                   </View>
 
-                  {/* ── PICTURE (optional) ── */}
                   <View style={styles.modalFormGroup}>
                     <Text style={styles.modalLabel}>تصویر درس (اختیاری)</Text>
 
@@ -1475,7 +1459,6 @@ export default function EditCourse() {
                     </Text>
                   </View>
 
-                  {/* ── VIDEO (optional) ── */}
                   <View style={styles.modalFormGroup}>
                     <Text style={styles.modalLabel}>ویدیو درس (اختیاری)</Text>
 
